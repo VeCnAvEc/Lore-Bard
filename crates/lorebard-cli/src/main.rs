@@ -1,4 +1,5 @@
 mod api_write;
+mod autosync;
 mod context;
 mod git;
 mod install;
@@ -102,6 +103,9 @@ enum Cmd {
         /// Serve every project from the registry (also the fallback when no project resolves)
         #[arg(long)]
         all: bool,
+        /// Every N minutes `git pull --rebase --autostash` the context repo (never commits or pushes)
+        #[arg(long, value_name = "MINUTES")]
+        sync: Option<u64>,
     },
     /// Run the MCP server on stdio (for Claude Code, Codex, ...)
     Mcp,
@@ -307,9 +311,9 @@ fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Serve { port, open, all } => {
+        Cmd::Serve { port, open, all, sync } => {
             let projects = serve::projects_to_serve(project, all)?;
-            tokio::runtime::Runtime::new()?.block_on(serve::run(projects, port, open))
+            tokio::runtime::Runtime::new()?.block_on(serve::run(projects, port, open, sync))
         }
         Cmd::Mcp => mcp::run(cli.project),
         Cmd::Sync { message } => {

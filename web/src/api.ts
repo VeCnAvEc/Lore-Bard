@@ -17,10 +17,46 @@ export type GraphNode = {
   entries: number
   last_change: string | null
   missing: boolean
+  /** Entries per week, keyed by the week's Monday (UTC, YYYY-MM-DD). */
+  weekly?: Record<string, number>
 }
 
 export type GraphEdge = { source: string; target: string }
-export type Graph = { nodes: GraphNode[]; edges: GraphEdge[] }
+export type WeekCount = { week: string; entries: number }
+export type Graph = { nodes: GraphNode[]; edges: GraphEdge[]; weeks?: WeekCount[] }
+
+export type Count = { name: string; count: number }
+export type ModuleStat = { id: string; title: string; repo: string | null; fixes: number; incidents: number; total: number; last_change: string | null }
+export type Degree = { id: string; title: string; repo: string | null; uses: number; used_by: number }
+export type Stats = {
+  entries: number
+  modules: number
+  first: string | null
+  last: string | null
+  kinds: Count[]
+  weeks: { week: string; total: number; kinds: Record<string, number> }[]
+  painful: ModuleStat[]
+  authors: Count[]
+  agents: Count[]
+  without_modules: number
+  connected: Degree[]
+}
+
+export type SyncStatus = {
+  repo: boolean
+  remote: string | null
+  branch: string | null
+  upstream: string | null
+  ahead: number
+  behind: number
+  dirty: string[]
+  dirty_count: number
+  interval_minutes: number | null
+  running: boolean
+  last_run: string | null
+  last_ok: boolean | null
+  last_message: string | null
+}
 
 export type Module = {
   id: string
@@ -114,6 +150,19 @@ export const api = {
   entries: (module?: string) => get<Entry[]>(`/api/entries${module ? `?module=${q(module)}` : ''}`),
   search: (query: string) => get<Hit[]>(`/api/search?q=${q(query)}`),
   brief: (modules: string[]) => get<{ markdown: string }>(`/api/brief?module=${q(modules.join(','))}`),
+  stats: () => get<Stats>('/api/stats'),
+  syncStatus: () => get<SyncStatus>('/api/sync'),
+  syncNow: () => send<SyncStatus>('POST', '/api/sync'),
+}
+
+/** Kind colours, shared by charts; same hues as the `.kind-*` CSS classes. */
+export const KIND_COLORS: Record<string, string> = {
+  fix: '#f2555a',
+  feature: '#3ecf8e',
+  refactor: '#38bdf8',
+  decision: '#c084fc',
+  incident: '#f5a524',
+  note: '#8b90a0',
 }
 
 const PALETTE = ['#7c8cff', '#3ecf8e', '#f5a524', '#f2555a', '#38bdf8', '#c084fc', '#f472b6', '#a3e635']

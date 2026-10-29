@@ -3,6 +3,7 @@
 //! projects; every endpoint takes an optional `?project=<name>`.
 
 use crate::api_write;
+use crate::autosync::Syncer;
 use anyhow::{bail, Result};
 use axum::extract::{Query, Request, State};
 use axum::http::{header, Method, StatusCode, Uri};
@@ -12,7 +13,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use lorebard_core::brief::{self, BriefOptions};
 use lorebard_core::registry::Registry;
-use lorebard_core::{graph, Workspace};
+use lorebard_core::{graph, stats, Workspace};
 use rust_embed::RustEmbed;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -39,6 +40,8 @@ pub struct ServedProject {
 pub struct AppState {
     /// The first one is the default.
     pub projects: Vec<ServedProject>,
+    /// Auto-sync state, one per served project (same order).
+    syncs: Vec<Arc<Syncer>>,
 }
 
 pub type Shared = State<Arc<AppState>>;
@@ -66,17 +69,21 @@ impl<E: Into<anyhow::Error>> From<E> for AppError {
 
 pub type ApiResult = Result<Json<Value>, AppError>;
 
-/// Opens the project named by `?project=` (default: the first served one).
-pub fn ws(s: &AppState, q: &HashMap<String, String>) -> Result<Workspace, AppError> {
-    let p = match q.get("project").filter(|p| !p.is_empty()) {
+/// Index of the project named by `?project=` (default: the first served one).
+fn pick(s: &AppState, q: &HashMap<String, String>) -> Result<usize, AppError> {
+    match q.get("project").filter(|p| !p.is_empty()) {
         Some(name) => s
             .projects
             .iter()
-            .find(|p| p.name.eq_ignore_ascii_case(name))
-            .ok_or_else(|| AppError(StatusCode::NOT_FOUND, anyhow::anyhow!("unknown project `{name}`")))?,
-        None => &s.projects[0],
-    };
-    Ok(Workspace::open(&p.root)?)
+            .position(|p| p.name.eq_ignore_ascii_case(name))
+            .ok_or_else(|| AppError(StatusCode::NOT_FOUND, anyhow::anyhow!("unknown project `{name}`"))),
+        None => Ok(0),
+    }
+}
+
+/// Opens the project named by `?project=` (default: the first served one).
+pub fn ws(s: &AppState, q: &HashMap<String, String>) -> Result<Workspace, AppError> {
+    Ok(Workspace::open(&s.projects[pick(s, q)?].root)?)
 }
 
 async fn list_projects(State(s): Shared) -> ApiResult {
@@ -168,6 +175,22 @@ async fn write_guard(req: Request, next: Next) -> Response {
     next.run(req).await
 }
 
+async fn stats(State(s): Shared, Query(q): Params) -> ApiResult {
+    Ok(Json(serde_json::to_value(stats::build(&ws(&s, &q)?)?)?))
+}
+
+async fn sync_status(State(s): Shared, Query(q): Params) -> ApiResult {
+    let i = pick(&s, &q)?;
+    let st = tokio::task::spawn_blocking(move || s.syncs[i].status(&s.projects[i].root)).await?;
+    Ok(Json(serde_json::to_value(st)?))
+}
+
+async fn sync_now(State(s): Shared, Query(q): Params) -> ApiResult {
+    let i = pick(&s, &q)?;
+    let st = tokio::task::spawn_blocking(move || s.syncs[i].pull(&s.projects[i].root)).await?;
+    Ok(Json(serde_json::to_value(st)?))
+}
+
 async fn static_files(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
@@ -209,8 +232,16 @@ pub fn projects_to_serve(project: Option<&str>, all: bool) -> Result<Vec<ServedP
     }
 }
 
-pub async fn run(projects: Vec<ServedProject>, port: u16, open_browser: bool) -> Result<()> {
+pub async fn run(projects: Vec<ServedProject>, port: u16, open_browser: bool, sync_minutes: Option<u64>) -> Result<()> {
     let names: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();
+    let syncs: Vec<Arc<Syncer>> = projects
+        .iter()
+        .map(|p| {
+            let sync = Syncer::new(sync_minutes);
+            sync.spawn(p.root.clone());
+            sync
+        })
+        .collect();
     let app = Router::new()
         .route("/api/projects", get(list_projects))
         .route("/api/project", get(project))
@@ -220,15 +251,20 @@ pub async fn run(projects: Vec<ServedProject>, port: u16, open_browser: bool) ->
         .route("/api/entry", get(api_write::get_entry).put(api_write::put_entry).delete(api_write::delete_entry))
         .route("/api/search", get(search))
         .route("/api/brief", get(brief_md))
+        .route("/api/stats", get(stats))
+        .route("/api/sync", get(sync_status).post(sync_now))
         .layer(middleware::from_fn(write_guard))
         .fallback(static_files)
-        .with_state(Arc::new(AppState { projects }));
+        .with_state(Arc::new(AppState { projects, syncs }));
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let url = format!("http://127.0.0.1:{port}");
     println!(
         "lore: serving {} at {url}  (Ctrl+C to stop)",
         names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")
     );
+    if let Some(m) = sync_minutes.filter(|m| *m > 0) {
+        println!("lore: auto-sync every {m} min (pull only)");
+    }
     if open_browser {
         open_url(&url);
     }
