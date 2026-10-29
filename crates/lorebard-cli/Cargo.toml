@@ -21,3 +21,6 @@ rust-embed.workspace = true
 mime_guess.workspace = true
 dirs.workspace = true
 dunce.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

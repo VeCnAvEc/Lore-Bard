@@ -14,3 +14,6 @@ chrono.workspace = true
 walkdir.workspace = true
 dirs.workspace = true
 dunce.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

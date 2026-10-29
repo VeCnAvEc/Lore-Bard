@@ -1,5 +1,6 @@
 //! `~/.lore/registry.toml` — the projects known on this machine, so the CLI and
 //! MCP server can find the right context from inside any linked code repo.
+//! The directory can be overridden with `LORE_HOME` (`<LORE_HOME>/registry.toml`).
 
 use crate::Workspace;
 use anyhow::{Context, Result};
@@ -19,6 +20,9 @@ pub struct Registry {
 }
 
 fn registry_path() -> Result<PathBuf> {
+    if let Some(dir) = std::env::var_os("LORE_HOME").filter(|d| !d.is_empty()) {
+        return Ok(PathBuf::from(dir).join("registry.toml"));
+    }
     let home = dirs::home_dir().context("cannot determine home directory")?;
     Ok(home.join(".lore").join("registry.toml"))
 }
@@ -64,7 +68,7 @@ impl Registry {
             for c in candidates {
                 let Ok(c) = dunce::canonicalize(&c) else { continue };
                 let depth = c.components().count();
-                if cwd.starts_with(&c) && best.as_ref().map_or(true, |(d, _)| depth > *d) {
+                if cwd.starts_with(&c) && best.as_ref().is_none_or(|(d, _)| depth > *d) {
                     best = Some((depth, ws.root.clone()));
                 }
             }

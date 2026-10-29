@@ -15,7 +15,11 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
-#[command(name = "lore", version, about = "Lore Bard — project memory for AI agents: one knowledge base for all repos of an app")]
+#[command(
+    name = "lore",
+    version,
+    about = "Lore Bard — project memory for AI agents: one knowledge base for all repos of an app"
+)]
 struct Cli {
     /// Project name from the registry, or path to a context repo (default: detected from cwd)
     #[arg(short, long, global = true, env = "LORE_PROJECT")]
@@ -126,16 +130,23 @@ enum RepoCmd {
         description: String,
     },
     /// Set where a repo is checked out on this machine
-    Path { name: String, path: PathBuf },
+    Path {
+        name: String,
+        path: PathBuf,
+    },
     List,
 }
 
 #[derive(Subcommand)]
 enum ModuleCmd {
     List,
-    Show { id: String },
+    Show {
+        id: String,
+    },
     /// Print the doc file path (to edit it directly)
-    Path { id: String },
+    Path {
+        id: String,
+    },
     /// Create or update a module doc
     Set {
         id: String,
@@ -283,7 +294,11 @@ fn run(cli: Cli) -> Result<()> {
                     let deps: Vec<&str> =
                         g.edges.iter().filter(|e| e.source == n.id).map(|e| e.target.as_str()).collect();
                     let flag = if n.missing { " (undocumented)" } else { "" };
-                    println!("{}{flag}{}", n.id, if deps.is_empty() { String::new() } else { format!(" → {}", deps.join(", ")) });
+                    println!(
+                        "{}{flag}{}",
+                        n.id,
+                        if deps.is_empty() { String::new() } else { format!(" → {}", deps.join(", ")) }
+                    );
                 }
             }
             Ok(())
@@ -295,7 +310,8 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mcp => mcp::run(cli.project),
         Cmd::Sync { message } => {
             let ws = context::open(project)?;
-            let msg = message.unwrap_or_else(|| format!("lore: sync {}", chrono::Local::now().format("%Y-%m-%d %H:%M")));
+            let msg =
+                message.unwrap_or_else(|| format!("lore: sync {}", chrono::Local::now().format("%Y-%m-%d %H:%M")));
             git::sync(&ws.root, &msg)
         }
         Cmd::Install { claude, codex } => {
@@ -369,7 +385,10 @@ fn repo(project: Option<&str>, cmd: RepoCmd) -> Result<()> {
         }
         RepoCmd::List => {
             for r in &ws.manifest.repos {
-                let local = ws.repo_path(&r.name).map(|p| p.display().to_string()).unwrap_or_else(|| "(not linked here)".into());
+                let local = ws
+                    .repo_path(&r.name)
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "(not linked here)".into());
                 println!("{:<12} {:<24} {}  {}", r.name, r.stack.join(","), local, r.url.as_deref().unwrap_or(""));
             }
         }
@@ -395,7 +414,10 @@ fn scan_cmd(project: Option<&str>, only: Option<String>, dry_run: bool) -> Resul
         let result = scan::scan_repo(&name, &path).with_context(|| format!("scan {}", path.display()))?;
         println!("{name}: {} candidate modules (stack: {})", result.candidates.len(), result.stack.join(", "));
         if !dry_run && !result.stack.is_empty() && ws.repo(&name).is_some_and(|r| r.stack.is_empty()) {
-            ws.add_repo(RepoSpec { name: name.clone(), url: None, stack: result.stack.clone(), description: String::new() }, None)?;
+            ws.add_repo(
+                RepoSpec { name: name.clone(), url: None, stack: result.stack.clone(), description: String::new() },
+                None,
+            )?;
         }
         for c in result.candidates {
             if ws.module(&c.id)?.is_some() {
@@ -427,7 +449,11 @@ fn module(project: Option<&str>, cmd: ModuleCmd) -> Result<()> {
     match cmd {
         ModuleCmd::List => {
             for m in ws.modules()? {
-                println!("{:<32} {}", m.meta.id, if m.meta.summary.is_empty() { &m.meta.title } else { &m.meta.summary });
+                println!(
+                    "{:<32} {}",
+                    m.meta.id,
+                    if m.meta.summary.is_empty() { &m.meta.title } else { &m.meta.summary }
+                );
             }
         }
         ModuleCmd::Show { id } => {
@@ -450,7 +476,8 @@ fn module(project: Option<&str>, cmd: ModuleCmd) -> Result<()> {
         }
         ModuleCmd::Set { id, title, repo, summary, paths, depends_on, tags, body_file } => {
             let body = body_file.map(std::fs::read_to_string).transpose()?;
-            let (m, created) = ws.upsert_module(ModulePatch { id, title, repo, summary, paths, depends_on, tags, body })?;
+            let (m, created) =
+                ws.upsert_module(ModulePatch { id, title, repo, summary, paths, depends_on, tags, body })?;
             println!("{} {} ({})", if created { "created" } else { "updated" }, m.meta.id, m.file);
         }
     }

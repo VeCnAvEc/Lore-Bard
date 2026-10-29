@@ -156,10 +156,7 @@ impl Workspace {
 
     /// Local checkout path of a repo on this machine, if configured.
     pub fn repo_path(&self, name: &str) -> Option<PathBuf> {
-        self.local
-            .paths
-            .get(name)
-            .map(|p| if p.is_absolute() { p.clone() } else { self.root.join(p) })
+        self.local.paths.get(name).map(|p| if p.is_absolute() { p.clone() } else { self.root.join(p) })
     }
 
     pub fn add_repo(&mut self, mut spec: RepoSpec, path: Option<&Path>) -> Result<()> {
@@ -289,11 +286,8 @@ impl Workspace {
         }
         if let Some(v) = patch.depends_on {
             // `--depends-on ""` clears the list.
-            meta.depends_on = v
-                .iter()
-                .filter(|d| !d.trim().is_empty())
-                .map(|d| normalize_module_id(d))
-                .collect::<Result<_>>()?;
+            meta.depends_on =
+                v.iter().filter(|d| !d.trim().is_empty()).map(|d| normalize_module_id(d)).collect::<Result<_>>()?;
             meta.depends_on.sort();
             meta.depends_on.dedup();
         }
@@ -345,7 +339,8 @@ impl Workspace {
                 Err(e) => eprintln!("lore: skipping {}: {e:#}", path.display()),
             }
         }
-        out.sort_by(|a, b| b.meta.date.cmp(&a.meta.date));
+        // Tie-break on id so equal timestamps sort the same on every filesystem.
+        out.sort_by(|a, b| b.meta.date.cmp(&a.meta.date).then_with(|| b.meta.id.cmp(&a.meta.id)));
         Ok(out)
     }
 
@@ -432,7 +427,7 @@ impl Workspace {
                 });
             }
         }
-        hits.sort_by(|a, b| b.score.cmp(&a.score));
+        hits.sort_by_key(|h| std::cmp::Reverse(h.score));
         hits.truncate(limit);
         Ok(hits)
     }

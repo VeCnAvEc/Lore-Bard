@@ -1,38 +1,41 @@
-# Lore Bard 🪕
+# Lore Bard
 
-> Бард, который помнит сагу твоего проекта и пересказывает её каждому новому агенту. CLI: `lore` (`lore tell` — то же, что `lore brief`).
-Память проекта для AI-агентов. Один **context-репозиторий** (md + git) хранит знания о приложении,
-которое живёт в нескольких репах (back, front, admin…): карту модулей, их зависимости и лог каждого
-изменения — запрос, причина, что поменяли. Claude Code и Codex читают и пополняют его сами.
+> Бард, который помнит сагу твоего проекта и пересказывает её каждому новому агенту.
+> CLI: `lore` (`lore tell` — то же, что `lore brief`).
 
-```
-socialorbit-context/            ← отдельный git-репозиторий, синхронизируется между компами
-├── lore.toml                ← проект + список code-реп
-├── modules/back/auth.md        ← doc модуля (frontmatter: summary, paths, depends_on, tags)
-├── log/2026/10/2026-10-29-1155-fix-login-redirect-loop.md   ← одна запись = одно изменение
-├── decisions/                  ← длинные архитектурные заметки
-└── .lore/local.toml         ← пути к чекаутам на ЭТОМ компе (в .gitignore)
-```
+**Lore Bard — память проекта для AI-агентов.** Приложение обычно живёт в нескольких репозиториях
+(back, front, admin…), а агент видит только тот, в котором запущен, и каждый раз начинает с нуля.
+Lore Bard держит отдельный **context-репозиторий** (markdown + git) с картой модулей всех реп, их
+зависимостями и логом каждого изменения: что попросили, почему, что ответили и что поменяли.
+Claude Code и Codex читают его в начале задачи и сами дописывают в конце — через CLI, skill или MCP.
 
-## Сборка
+Всё работает локально и офлайн: никаких серверов, облачных API и скачивания моделей.
+Синхронизация между компами — обычный `git push` / `pull` context-репы.
+
+## Установка
+
+Нужны Rust stable, Node.js 20+ и git.
 
 ```sh
-cd web && npm install && npm run build && cd ..   # UI встраивается в бинарник
-cargo install --path crates/lorebard-cli           # → `lore` в PATH
+cd web && npm ci && npm run build && cd ..   # UI встраивается в бинарник при компиляции
+cargo install --path crates/lorebard-cli     # → `lore` в PATH
 ```
 
-> Windows Smart App Control иногда блокирует свежесобранные build-скрипты (`os error 4551`
-> или `can't find crate for clap_derive`). Лечится `cargo clean -p <crate>` и повторной сборкой.
+Готовые бинарники (linux x86_64, windows x86_64, macOS arm64/x86_64) прикладываются к GitHub Releases.
+
+> **Windows Smart App Control** иногда блокирует свежесобранные build-скрипты и тестовые exe
+> (`os error 4551`, «Политика управления приложениями заблокировала этот файл», или
+> `can't find crate for clap_derive`). Лечится `cargo clean -p <crate>` и повторной сборкой.
+> Первый запуск нового exe из bash может ответить `Permission denied` — повторите ещё раз.
 
 ## Быстрый старт
 
 ```sh
-lore init socialorbit-context --description "Social media scheduler"
-cd socialorbit-context
-lore repo add back  --path ../socialorbit-back     # url и стек определятся сами
-lore repo add front --path ../socialorbit-front
-lore repo add admin --path ../socialorbit-admin
-lore scan              # находит модули (Cargo/npm workspaces с зависимостями, или папки src/*)
+lore init shop-context --description "Интернет-магазин"
+cd shop-context
+lore repo add back  --path ../shop-back      # url и стек определятся сами
+lore repo add front --path ../shop-front
+lore scan              # находит модули: Cargo/npm workspaces с зависимостями или папки src/*
 lore serve --open      # граф модулей в браузере
 lore install           # skill для Claude Code + секция в ~/.codex/AGENTS.md
 git remote add origin … && lore sync
@@ -41,41 +44,98 @@ git remote add origin … && lore sync
 На другом компе:
 
 ```sh
-lore clone git@github.com:me/socialorbit-context.git
-lore -p socialorbit repo path back ~/code/socialorbit-back
+lore clone git@github.com:me/shop-context.git
+lore -p shop repo path back ~/code/shop-back
 ```
 
-Дальше `lore` сам понимает проект по текущей папке — в том числе изнутри любой code-репы.
+Дальше `lore` сам понимает проект по текущей папке — в том числе изнутри любой привязанной code-репы.
+Порядок выбора проекта: `--project` / `LORE_PROJECT` (имя из реестра или путь) → `LORE_ROOT` →
+`lore.toml` выше по дереву → зарегистрированный проект, чья репа содержит текущую папку.
+
+## Context-репозиторий
+
+```
+shop-context/                  ← отдельный git-репозиторий
+├── lore.toml                  ← проект + список code-реп (имя, url, стек, описание)
+├── modules/back/auth.md       ← doc модуля: YAML-frontmatter (summary, paths, depends_on, tags) + markdown
+├── log/2026/10/2026-10-29-1155-fix-login-redirect-loop.md
+│                              ← одна запись = одно изменение: ## Request / Reason / Response / Changes / Notes
+├── decisions/                 ← длинные архитектурные заметки
+├── AGENTS.md, README.md
+└── .lore/local.toml           ← пути к чекаутам реп на ЭТОМ компе (в .gitignore)
+```
+
+Id модуля — `<repo>/<name>` (например `back/auth`, `front/pages/settings`); `depends_on` может
+указывать на модули других реп. Реестр известных на машине проектов — `~/.lore/registry.toml`
+(переопределяется через `LORE_HOME`: тогда `<LORE_HOME>/registry.toml`).
 
 ## Команды
 
-| | |
+| Команда | Что делает |
 |---|---|
-| `lore brief [-m back/auth]` | ввод в курс дела для агента: репы, карта модулей, последние изменения, фокус-модуль с историей |
-| `lore log --kind fix --title … -m back/auth --request … --reason … --changes …` | записать изменение (`--stdin` / `--body-file` для длинного текста) |
-| `lore module list / show / set / path` | читать и обновлять docs модулей |
-| `lore search <слова>` | поиск по докам и логу |
-| `lore changes [-m id]` | лента изменений |
-| `lore graph [--json]` | граф зависимостей |
-| `lore serve` | web UI на :7420 |
-| `lore mcp` | MCP-сервер (stdio) |
-| `lore sync` | commit + pull --rebase + push context-репы |
-| `lore projects` / `root` | известные на этом компе проекты / какой выбран |
+| `lore init [dir] [--name] [--description]` | создать context-репу (git init + регистрация) |
+| `lore clone <url> [dir]` | склонировать context-репу и зарегистрировать её |
+| `lore projects` / `lore root` | известные на этом компе проекты / какой выбран сейчас |
+| `lore repo add <name> [--path] [--url] [--stack] [--description]` | добавить или обновить code-репу |
+| `lore repo path <name> <dir>` / `lore repo list` | привязать чекаут на этом компе / список реп |
+| `lore scan [repo] [--dry-run]` | найти модули в репах и создать заготовки docs для новых |
+| `lore module list / show <id> / path <id>` | список модулей, doc + история, путь к файлу |
+| `lore module set <id> [--title] [--summary] [--paths] [--depends-on] [--tags] [--body-file]` | создать или обновить doc; не указанные поля не меняются, `--depends-on ""` очищает |
+| `lore log --kind fix --title … -m back/auth --request … --reason … --response … --changes …` | записать изменение; `--date` — записать задним числом, `--stdin` / `--body-file` для длинного текста |
+| `lore changes [-m id] [-n 20]` | лента изменений (по модулю — включая подмодули) |
+| `lore brief [-m id,…] [--recent 15]` (`lore tell`) | ввод в курс дела: репы, карта модулей, последние изменения, фокус-модули с историей |
+| `lore search <слова>` | поиск по докам и логу (все слова должны встретиться) |
+| `lore graph [--json]` | граф зависимостей модулей |
+| `lore serve [--port 7420] [--open]` | web UI: граф, лента, brief |
+| `lore mcp` | MCP-сервер по stdio |
+| `lore sync [-m msg]` | commit + pull --rebase + push context-репы |
+| `lore install [--claude] [--codex]` | поставить интеграции для агентов |
 
 Виды записей: `fix`, `feature`, `refactor`, `decision`, `incident`, `note`.
 
-## Агенты
+### Скоро
 
-- **Claude Code**: `lore install --claude` кладёт skill в `~/.claude/skills/lore/`.
-  MCP по желанию: `claude mcp add lore --scope user -- lore mcp`.
-- **Codex**: `lore install --codex` дописывает секцию в `~/.codex/AGENTS.md`; MCP — в `~/.codex/config.toml`:
-  `[mcp_servers.lore] command = "lore" args = ["mcp"]`.
+Сейчас в работе: `lore ingest` (история из git), `lore doctor` (проверка базы), git-хуки,
+task briefs и BM25-поиск, редактирование в UI и multi-project API, статистика и таймлайн, улучшенный `sync`.
+
+## Интеграция с агентами
+
+**Claude Code.** `lore install --claude` кладёт skill в `~/.claude/skills/lore/SKILL.md`: агент
+сам вызывает `lore brief` в начале задачи и `lore log` после каждого изменения. MCP по желанию:
+
+```sh
+claude mcp add lore --scope user -- lore mcp
+```
+
+**Codex.** `lore install --codex` дописывает секцию в `~/.codex/AGENTS.md`. MCP — в `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.lore]
+command = "lore"
+args = ["mcp"]
+```
 
 MCP-инструменты: `lore_brief`, `lore_list_modules`, `lore_get_module`, `lore_search`,
-`lore_recent_changes`, `lore_log_change`, `lore_upsert_module`.
+`lore_recent_changes`, `lore_log_change`, `lore_upsert_module`. Имя агента в записях берётся из
+`--agent` или `LORE_AGENT`, автор — из `git config user.name` context-репы.
 
-## Устройство
+## Разработка
 
-- `crates/lorebard-core` — модель, парсинг md/frontmatter, граф, сканер, brief, реестр проектов (`~/.lore/registry.toml`)
-- `crates/lorebard-cli` — CLI, MCP-сервер, HTTP API (axum) + встроенный UI (rust-embed)
-- `web/` — React + Vite + React Flow; `npm run dev` проксирует `/api` на запущенный `lore serve`
+```
+crates/lorebard-core   модель, frontmatter, workspace, граф, сканер, brief, реестр проектов
+crates/lorebard-cli    CLI (clap), MCP-сервер, HTTP API (axum) + встроенный UI (rust-embed)
+web/                   React + Vite + React Flow
+```
+
+- UI в режиме разработки: запустите `lore serve` (порт 7420) и `cd web && npm run dev` —
+  Vite проксирует `/api` на `http://127.0.0.1:7420`.
+- Тесты: `cargo test` (ядро — на временных папках, CLI и MCP — запуском собранного `lore`;
+  реестр изолирован через `LORE_HOME`). Перед коммитом: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`.
+- CI (`.github/workflows/ci.yml`) гоняет сборку web, fmt, clippy и тесты на Linux, Windows и macOS;
+  тег `v*` собирает релизные бинарники (`release.yml`).
+
+Подробнее — в [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Лицензия
+
+MIT — см. [LICENSE](LICENSE).
