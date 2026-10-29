@@ -8,6 +8,8 @@ pub mod graph;
 pub mod model;
 pub mod registry;
 pub mod scan;
+pub mod search;
+pub mod focus;
 pub mod util;
 pub mod workspace;
 

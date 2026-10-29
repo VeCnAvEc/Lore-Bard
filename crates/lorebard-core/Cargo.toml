@@ -14,3 +14,4 @@ chrono.workspace = true
 walkdir.workspace = true
 dirs.workspace = true
 dunce.workspace = true
+rust-stemmers.workspace = true

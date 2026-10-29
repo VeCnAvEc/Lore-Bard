@@ -10,6 +10,7 @@ use lorebard_core::brief::{self, BriefOptions};
 use lorebard_core::config::RepoSpec;
 use lorebard_core::model::{ModulePatch, NewEntry, ENTRY_KINDS};
 use lorebard_core::registry::Registry;
+use lorebard_core::focus::{self, FocusOptions};
 use lorebard_core::{frontmatter, graph, scan, Workspace};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -76,6 +77,20 @@ enum Cmd {
         module: Vec<String>,
         #[arg(long, default_value_t = 15)]
         recent: usize,
+        /// Focus on a task: only the relevant modules, their neighbours and past changes
+        #[arg(long = "for", value_name = "TASK")]
+        task: Option<String>,
+        /// Focus on the modules owning these files (comma-separated)
+        #[arg(long, value_delimiter = ',', num_args = 1..)]
+        files: Vec<PathBuf>,
+        /// Token budget of a focused brief (default 4000 with --for/--files; 0 = unlimited)
+        #[arg(long)]
+        budget: Option<usize>,
+    },
+    /// Show which module owns each file
+    Which {
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
     },
     /// Search module docs and the change log
     Search {
@@ -257,9 +272,26 @@ fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Brief { module, recent } => {
+        Cmd::Brief { module, recent, task, files, budget } => {
             let ws = context::open(project)?;
-            print!("{}", brief::render(&ws, &BriefOptions { focus: module, recent })?);
+            if task.is_none() && files.is_empty() && budget.is_none() {
+                print!("{}", brief::render(&ws, &BriefOptions { focus: module, recent })?);
+            } else {
+                let files = files.iter().map(|f| focus::resolve_input(f)).collect();
+                print!("{}", focus::render(&ws, &FocusOptions { task, files, modules: module, budget })?);
+            }
+            Ok(())
+        }
+        Cmd::Which { files } => {
+            let ws = context::open(project)?;
+            let modules = ws.modules()?;
+            let map = focus::PathMap::new(&ws, &modules);
+            for f in files {
+                match map.owner(&focus::resolve_input(&f)) {
+                    Some(o) => println!("{}  →  {}  ({}; matched `{}`)", f.display(), o.module.meta.id, o.module.meta.title, o.prefix),
+                    None => println!("{}  →  no module", f.display()),
+                }
+            }
             Ok(())
         }
         Cmd::Search { query } => {

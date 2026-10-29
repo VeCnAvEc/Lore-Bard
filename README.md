@@ -51,10 +51,12 @@ lore -p socialorbit repo path back ~/code/socialorbit-back
 
 | | |
 |---|---|
+| `lore tell --for "<задача>" [--budget 4000]` | контекст под задачу: релевантные модули целиком + соседи, нужные записи лога, в пределах бюджета токенов |
+| `lore brief --files <пути>` / `lore which <путь>…` | контекст для файлов / какой модуль владеет файлом |
 | `lore brief [-m back/auth]` | ввод в курс дела для агента: репы, карта модулей, последние изменения, фокус-модуль с историей |
 | `lore log --kind fix --title … -m back/auth --request … --reason … --changes …` | записать изменение (`--stdin` / `--body-file` для длинного текста) |
 | `lore module list / show / set / path` | читать и обновлять docs модулей |
-| `lore search <слова>` | поиск по докам и логу |
+| `lore search <слова>` | ранжированный поиск (BM25, ru/en стемминг, опечатки) по докам и логу |
 | `lore changes [-m id]` | лента изменений |
 | `lore graph [--json]` | граф зависимостей |
 | `lore serve` | web UI на :7420 |

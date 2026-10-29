@@ -44,44 +44,6 @@ fn write_if_missing(path: &Path, content: &str) -> Result<()> {
     Ok(())
 }
 
-fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        s.chars().take(max).collect::<String>() + "…"
-    }
-}
-
-fn score(hay: &str, terms: &[String]) -> Option<usize> {
-    let hay = hay.to_lowercase();
-    let mut total = 0;
-    for t in terms {
-        let c = hay.matches(t.as_str()).count();
-        if c == 0 {
-            return None;
-        }
-        total += c;
-    }
-    Some(total)
-}
-
-/// First matching line, preferring prose over headings.
-fn snippet(body: &str, terms: &[String]) -> String {
-    let matching: Vec<&str> = body
-        .lines()
-        .filter(|l| {
-            let l = l.to_lowercase();
-            terms.iter().any(|t| l.contains(t.as_str()))
-        })
-        .collect();
-    matching
-        .iter()
-        .find(|l| !l.trim_start().starts_with('#'))
-        .or(matching.first())
-        .map(|l| truncate(l.trim(), 160))
-        .unwrap_or_default()
-}
-
 fn md_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
     WalkDir::new(dir)
         .into_iter()
@@ -402,38 +364,9 @@ impl Workspace {
 
     // ---- search ---------------------------------------------------------
 
+
+    /// BM25 search over module docs and log entries (see [`crate::search`]).
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
-        let terms: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
-        if terms.is_empty() {
-            return Ok(vec![]);
-        }
-        let mut hits = Vec::new();
-        for m in self.modules()? {
-            let hay = format!("{} {} {} {} {}", m.meta.id, m.meta.title, m.meta.summary, m.meta.tags.join(" "), m.body);
-            if let Some(s) = score(&hay, &terms) {
-                hits.push(SearchHit {
-                    kind: "module",
-                    snippet: snippet(&format!("{}\n{}", m.meta.summary, m.body), &terms),
-                    id: m.meta.id,
-                    title: m.meta.title,
-                    score: s + 3,
-                });
-            }
-        }
-        for e in self.entries()? {
-            let hay = format!("{} {} {} {}", e.meta.title, e.meta.modules.join(" "), e.meta.tags.join(" "), e.body);
-            if let Some(s) = score(&hay, &terms) {
-                hits.push(SearchHit {
-                    kind: "entry",
-                    snippet: snippet(&e.body, &terms),
-                    id: e.meta.id,
-                    title: e.meta.title,
-                    score: s,
-                });
-            }
-        }
-        hits.sort_by(|a, b| b.score.cmp(&a.score));
-        hits.truncate(limit);
-        Ok(hits)
+        Ok(crate::search::search(&self.modules()?, &self.entries()?, query, limit))
     }
 }
