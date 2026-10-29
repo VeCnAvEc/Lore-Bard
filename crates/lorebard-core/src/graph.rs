@@ -1,13 +1,22 @@
+use crate::stats::{week_start, weeks_between};
 use crate::Workspace;
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Debug, Serialize)]
 pub struct Graph {
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
+    /// Entries per week (Monday, UTC) over the whole log, without gaps.
+    pub weeks: Vec<WeekCount>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct WeekCount {
+    pub week: NaiveDate,
+    pub entries: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -22,6 +31,9 @@ pub struct Node {
     pub last_change: Option<DateTime<Utc>>,
     /// Referenced in `depends_on` but has no doc yet.
     pub missing: bool,
+    /// Entries touching this module per week (Monday, UTC); only non-empty weeks.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub weekly: BTreeMap<NaiveDate, usize>,
 }
 
 #[derive(Debug, Serialize)]
@@ -32,14 +44,28 @@ pub struct Edge {
 
 pub fn build(ws: &Workspace) -> Result<Graph> {
     let modules = ws.modules()?;
+    let entries = ws.entries()?;
     let mut stats: HashMap<String, (usize, Option<DateTime<Utc>>)> = HashMap::new();
-    for e in ws.entries()? {
+    let mut weekly: HashMap<String, BTreeMap<NaiveDate, usize>> = HashMap::new();
+    let mut total: HashMap<NaiveDate, usize> = HashMap::new();
+    for e in &entries {
+        let week = week_start(e.meta.date);
+        *total.entry(week).or_default() += 1;
         for m in &e.meta.modules {
             let s = stats.entry(m.clone()).or_default();
             s.0 += 1;
             s.1 = s.1.max(Some(e.meta.date));
+            *weekly.entry(m.clone()).or_default().entry(week).or_default() += 1;
         }
     }
+    // Entries are sorted newest first.
+    let weeks = match (entries.last(), entries.first()) {
+        (Some(oldest), Some(newest)) => weeks_between(oldest.meta.date, newest.meta.date)
+            .into_iter()
+            .map(|week| WeekCount { week, entries: total.get(&week).copied().unwrap_or(0) })
+            .collect(),
+        _ => vec![],
+    };
 
     let known: BTreeSet<&str> = modules.iter().map(|m| m.meta.id.as_str()).collect();
     let mut missing: BTreeSet<String> = BTreeSet::new();
@@ -66,6 +92,7 @@ pub fn build(ws: &Workspace) -> Result<Graph> {
                 entries,
                 last_change,
                 missing: false,
+                weekly: weekly.remove(&m.meta.id).unwrap_or_default(),
             }
         })
         .collect();
@@ -73,6 +100,7 @@ pub fn build(ws: &Workspace) -> Result<Graph> {
         let repo = id.split('/').next().filter(|r| ws.repo(r).is_some()).map(String::from);
         let (entries, last_change) = stats.get(&id).copied().unwrap_or_default();
         nodes.push(Node {
+            weekly: weekly.remove(&id).unwrap_or_default(),
             title: id.rsplit('/').next().unwrap().to_string(),
             id,
             repo,
@@ -83,5 +111,5 @@ pub fn build(ws: &Workspace) -> Result<Graph> {
             missing: true,
         });
     }
-    Ok(Graph { nodes, edges })
+    Ok(Graph { nodes, edges, weeks })
 }

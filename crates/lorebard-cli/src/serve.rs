@@ -8,7 +8,8 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use lorebard_core::brief::{self, BriefOptions};
-use lorebard_core::{graph, Workspace};
+use crate::autosync::Syncer;
+use lorebard_core::{graph, stats, Workspace};
 use rust_embed::RustEmbed;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -25,6 +26,7 @@ in <code>web/</code> and rebuild, or use <code>npm run dev</code>.</p><p>API: <a
 
 struct AppState {
     root: PathBuf,
+    sync: Arc<Syncer>,
 }
 
 type Shared = State<Arc<AppState>>;
@@ -112,6 +114,20 @@ async fn brief_md(State(s): Shared, Query(q): Params) -> ApiResult {
     Ok(Json(json!({ "markdown": text })))
 }
 
+async fn stats(State(s): Shared) -> ApiResult {
+    Ok(Json(serde_json::to_value(stats::build(&ws(&s)?)?)?))
+}
+
+async fn sync_status(State(s): Shared) -> ApiResult {
+    let st = tokio::task::spawn_blocking(move || s.sync.status(&s.root)).await?;
+    Ok(Json(serde_json::to_value(st)?))
+}
+
+async fn sync_now(State(s): Shared) -> ApiResult {
+    let st = tokio::task::spawn_blocking(move || s.sync.pull(&s.root)).await?;
+    Ok(Json(serde_json::to_value(st)?))
+}
+
 async fn static_files(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
@@ -125,8 +141,10 @@ async fn static_files(uri: Uri) -> Response {
     }
 }
 
-pub async fn run(root: PathBuf, port: u16, open_browser: bool) -> Result<()> {
+pub async fn run(root: PathBuf, port: u16, open_browser: bool, sync_minutes: Option<u64>) -> Result<()> {
     let name = Workspace::open(&root)?.manifest.project.name;
+    let sync = Syncer::new(sync_minutes);
+    sync.spawn(root.clone());
     let app = Router::new()
         .route("/api/project", get(project))
         .route("/api/graph", get(graph))
@@ -134,11 +152,16 @@ pub async fn run(root: PathBuf, port: u16, open_browser: bool) -> Result<()> {
         .route("/api/entries", get(entries))
         .route("/api/search", get(search))
         .route("/api/brief", get(brief_md))
+        .route("/api/stats", get(stats))
+        .route("/api/sync", get(sync_status).post(sync_now))
         .fallback(static_files)
-        .with_state(Arc::new(AppState { root }));
+        .with_state(Arc::new(AppState { root, sync }));
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let url = format!("http://127.0.0.1:{port}");
     println!("lore: serving `{name}` at {url}  (Ctrl+C to stop)");
+    if let Some(m) = sync_minutes.filter(|m| *m > 0) {
+        println!("lore: auto-sync every {m} min (pull only)");
+    }
     if open_browser {
         open_url(&url);
     }

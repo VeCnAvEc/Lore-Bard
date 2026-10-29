@@ -2,8 +2,11 @@ import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'r
 import { api, formatDate, repoColor, type Entry, type Graph, type Hit, type Module, type Project, type Repo } from './api'
 import GraphView from './GraphView'
 import Markdown from './Markdown'
+import Stats from './Stats'
+import SyncIndicator from './SyncIndicator'
 
-type Tab = 'graph' | 'timeline' | 'brief'
+type Tab = 'graph' | 'timeline' | 'stats' | 'brief'
+const TAB_LABELS: Record<Tab, string> = { graph: 'Graph', timeline: 'Timeline', stats: 'Статистика', brief: 'Agent brief' }
 
 const KINDS = ['fix', 'feature', 'refactor', 'decision', 'incident', 'note']
 
@@ -77,13 +80,14 @@ export default function App() {
           </div>
         </div>
         <nav className="tabs">
-          {(['graph', 'timeline', 'brief'] as Tab[]).map((t) => (
+          {(Object.keys(TAB_LABELS) as Tab[]).map((t) => (
             <button key={t} className={tab === t ? 'active' : ''} onClick={() => setTab(t)}>
-              {t === 'graph' ? 'Graph' : t === 'timeline' ? 'Timeline' : 'Agent brief'}
+              {TAB_LABELS[t]}
             </button>
           ))}
         </nav>
         <SearchBox onOpen={(h) => (h.kind === 'module' ? open(h.id) : setTab('timeline'))} />
+        <SyncIndicator onPulled={reload} />
         <button className="icon-btn" title="Reload" onClick={reload}>
           ↻
         </button>
@@ -103,7 +107,8 @@ export default function App() {
             />
           )}
           {tab === 'timeline' && <Timeline repos={project.repos} version={version} onOpen={open} />}
-          {tab === 'brief' && <Brief selected={selected} version={version} />}
+          {tab === 'stats' && <Stats repos={project.repos} version={version} onOpen={open} />}
+          {tab === 'brief' &&<Brief selected={selected} version={version} />}
         </main>
         {selected && (
           <ModulePanel

@@ -1,3 +1,4 @@
+mod autosync;
 mod context;
 mod git;
 mod install;
@@ -94,6 +95,9 @@ enum Cmd {
         /// Open the browser
         #[arg(long)]
         open: bool,
+        /// Every N minutes `git pull --rebase --autostash` the context repo (never commits or pushes)
+        #[arg(long, value_name = "MINUTES")]
+        sync: Option<u64>,
     },
     /// Run the MCP server on stdio (for Claude Code, Codex, ...)
     Mcp,
@@ -288,9 +292,9 @@ fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Serve { port, open } => {
+        Cmd::Serve { port, open, sync } => {
             let root = context::resolve_root(project)?;
-            tokio::runtime::Runtime::new()?.block_on(serve::run(root, port, open))
+            tokio::runtime::Runtime::new()?.block_on(serve::run(root, port, open, sync))
         }
         Cmd::Mcp => mcp::run(cli.project),
         Cmd::Sync { message } => {

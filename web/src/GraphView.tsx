@@ -18,6 +18,8 @@ import {
 } from '@xyflow/react'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { repoColor, type Graph, type GraphEdge, type GraphNode, type Repo } from './api'
+import { entriesWord } from './insights'
+import TimelineSlider, { type Range } from './TimelineSlider'
 
 const NODE_W = 196
 const NODE_H = 60
@@ -46,6 +48,8 @@ type ModuleData = {
   color: string
   group: string
   dir: Dir
+  /** Entries in the timeline range; undefined when no range is selected. */
+  inRange?: number
 }
 
 type RepoData = { label: string; color: string; count: number }
@@ -83,11 +87,17 @@ function ModuleNode({ data }: NodeProps) {
         {d.title}
       </div>
       <div className="gnode-id">{d.missing ? `${d.id} · нет описания` : d.id}</div>
-      {d.entries > 0 && (
-        <span className="gnode-badge" title={`${d.entries} записей в логе`}>
-          {d.entries}
-        </span>
-      )}
+      {d.inRange !== undefined
+        ? d.inRange > 0 && (
+            <span className="gnode-badge" title={`${entriesWord(d.inRange)} за выбранный период (всего ${d.entries})`}>
+              {d.inRange}
+            </span>
+          )
+        : d.entries > 0 && (
+            <span className="gnode-badge" title={`${entriesWord(d.entries)} в логе`}>
+              {d.entries}
+            </span>
+          )}
       <Handle type="source" position={source} />
     </div>
   )
@@ -259,6 +269,21 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey }: Props) {
   }
   const [nodes, setNodes] = useState<Node[]>([])
   const [hover, setHover] = useState<string | null>(null)
+  const [range, setRange] = useState<Range | null>(null)
+  const weeks = useMemo(() => graph.weeks ?? [], [graph.weeks])
+
+  // Entries per module inside the selected week range.
+  const rangeCounts = useMemo(() => {
+    if (!range) return null
+    const inside = new Set(weeks.slice(range[0], range[1] + 1).map((w) => w.week))
+    const out = new Map<string, number>()
+    for (const n of graph.nodes) {
+      let c = 0
+      for (const [w, k] of Object.entries(n.weekly ?? {})) if (inside.has(w)) c += k
+      out.set(n.id, c)
+    }
+    return out
+  }, [range, weeks, graph.nodes])
 
   const focusMode = neighbourhood && !!selected && graph.nodes.some((n) => n.id === selected)
   const posKey = `${storageKey}:pos:${dir}`
@@ -408,10 +433,14 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey }: Props) {
                 : rel.usedBy.has(n.id)
                   ? 'is-user'
                   : 'is-dim'
-        const full = [cls, n.id === selected && 'is-selected'].filter(Boolean).join(' ')
-        return full === (n.className ?? '') ? n : { ...n, className: full }
+        const inRange = rangeCounts?.get(n.id)
+        const time = rangeCounts ? (inRange ? 't-in' : 't-out') : ''
+        const full = [cls, time, n.id === selected && 'is-selected'].filter(Boolean).join(' ')
+        const data = n.data as ModuleData
+        if (full === (n.className ?? '') && data.inRange === inRange) return n
+        return { ...n, className: full, data: data.inRange === inRange ? data : { ...data, inRange } }
       }),
-    [nodes, selected, focus, rel],
+    [nodes, selected, focus, rel, rangeCounts],
   )
 
   const edges: Edge[] = useMemo(() => {
@@ -551,6 +580,7 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey }: Props) {
         </button>
       </Panel>
     </ReactFlow>
+    <TimelineSlider weeks={weeks} range={range} onChange={setRange} className={legendOpen ? 'shifted' : ''} />
     </div>
   )
 }
