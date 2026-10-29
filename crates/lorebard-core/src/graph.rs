@@ -22,6 +22,9 @@ pub struct Node {
     pub last_change: Option<DateTime<Utc>>,
     /// Referenced in `depends_on` but has no doc yet.
     pub missing: bool,
+    /// Code under the module's `paths` changed after its doc was updated.
+    pub stale: bool,
+    pub stale_commits: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -53,6 +56,7 @@ pub fn build(ws: &Workspace) -> Result<Graph> {
         }
     }
 
+    let fresh = crate::stale::check(ws, &modules);
     let mut nodes: Vec<Node> = modules
         .iter()
         .map(|m| {
@@ -66,6 +70,8 @@ pub fn build(ws: &Workspace) -> Result<Graph> {
                 entries,
                 last_change,
                 missing: false,
+                stale: fresh.get(&m.meta.id).is_some_and(|s| s.is_stale()),
+                stale_commits: fresh.get(&m.meta.id).map_or(0, |s| s.commits.len()),
             }
         })
         .collect();
@@ -81,6 +87,8 @@ pub fn build(ws: &Workspace) -> Result<Graph> {
             entries,
             last_change,
             missing: true,
+            stale: false,
+            stale_commits: 0,
         });
     }
     Ok(Graph { nodes, edges })

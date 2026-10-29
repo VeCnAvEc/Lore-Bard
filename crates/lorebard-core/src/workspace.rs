@@ -230,7 +230,7 @@ impl Workspace {
         self.repo(first).map(|r| r.name.clone())
     }
 
-    fn load_module(&self, path: &Path) -> Result<Module> {
+    pub fn load_module(&self, path: &Path) -> Result<Module> {
         let text = std::fs::read_to_string(path)?;
         let (mut meta, body): (ModuleMeta, String) =
             frontmatter::parse(&text).with_context(|| path.display().to_string())?;
@@ -309,6 +309,7 @@ impl Workspace {
         if meta.repo.is_none() {
             meta.repo = self.infer_repo(&id);
         }
+        meta.updated = Some(Utc::now().trunc_subsecs(0));
         let body = body.unwrap_or_else(|| {
             format!(
                 "# {}\n\n## Purpose\n\n_What this module is responsible for._\n\n## Key files\n\n## How it works\n\n## Gotchas\n",
@@ -326,7 +327,7 @@ impl Workspace {
         self.root.join("log")
     }
 
-    fn load_entry(&self, path: &Path) -> Result<Entry> {
+    pub fn load_entry(&self, path: &Path) -> Result<Entry> {
         let text = std::fs::read_to_string(path)?;
         let (fm, body) = frontmatter::split(&text).context("missing frontmatter")?;
         let mut meta: EntryMeta = serde_yaml::from_str(fm).context("invalid frontmatter")?;

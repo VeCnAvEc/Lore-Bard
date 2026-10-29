@@ -1,7 +1,8 @@
 //! Installs agent integrations: a Claude Code skill and a Codex AGENTS.md section.
 
 use anyhow::{Context, Result};
-use std::path::PathBuf;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 
 pub const SKILL: &str = r#"---
 name: lore
@@ -50,7 +51,15 @@ lore module path back/auth   # file to edit for the full description
 
 A good module doc has: Purpose, Key files, How it works, Gotchas. Keep it short and factual.
 
-## 4. Finish
+## 4. Keep it from going stale
+
+- `lore stale` — modules whose code changed after their doc; refresh those docs you touched.
+- `lore ingest [repo]` — turns commits nobody logged into draft entries (tags `draft,ingested`);
+  `--dry-run` first. Fill in the `## Request` / `## Reason` of drafts you know about.
+- `lore doctor` — health report (unknown module ids, missing dependencies, broken frontmatter, ...).
+  Fix its errors when you can.
+
+## 5. Finish
 
 `lore sync` commits and pushes the context repo so other machines get it.
 "#;
@@ -71,8 +80,55 @@ fn home() -> Result<PathBuf> {
     dirs::home_dir().context("cannot determine home directory")
 }
 
-pub fn claude() -> Result<PathBuf> {
-    let path = home()?.join(".claude").join("skills").join("lore").join("SKILL.md");
+/// Claude Code config dir: `--claude-dir` > `LORE_CLAUDE_DIR` > `~/.claude`.
+pub fn claude_dir(explicit: Option<&Path>) -> Result<PathBuf> {
+    if let Some(d) = explicit {
+        return Ok(d.to_path_buf());
+    }
+    match std::env::var_os("LORE_CLAUDE_DIR").filter(|v| !v.is_empty()) {
+        Some(d) => Ok(PathBuf::from(d)),
+        None => Ok(home()?.join(".claude")),
+    }
+}
+
+pub const STOP_HOOK: &str = "lore hook stop";
+
+/// Adds the lore Stop hook to Claude Code settings unless it is already there.
+/// Returns whether anything changed.
+pub fn merge_stop_hook(settings: &mut Value) -> Result<bool> {
+    let root = settings.as_object_mut().context("settings.json is not a JSON object")?;
+    let hooks = root.entry("hooks").or_insert_with(|| json!({}));
+    let hooks = hooks.as_object_mut().context("`hooks` is not an object")?;
+    let stop = hooks.entry("Stop").or_insert_with(|| json!([]));
+    let stop = stop.as_array_mut().context("`hooks.Stop` is not an array")?;
+    let present = stop.iter().any(|group| {
+        group["hooks"].as_array().is_some_and(|hs| hs.iter().any(|h| h["command"].as_str().map(str::trim) == Some(STOP_HOOK)))
+    });
+    if !present {
+        stop.push(json!({"hooks": [{"type": "command", "command": STOP_HOOK}]}));
+    }
+    Ok(!present)
+}
+
+/// Installs the Stop hook into `<dir>/settings.json`, keeping everything else intact.
+pub fn hooks(dir: &Path) -> Result<(PathBuf, bool)> {
+    let path = dir.join("settings.json");
+    let mut settings: Value = match std::fs::read_to_string(&path) {
+        Ok(text) if !text.trim().is_empty() => {
+            serde_json::from_str(&text).with_context(|| format!("parse {} — fix it by hand first", path.display()))?
+        }
+        _ => json!({}),
+    };
+    let changed = merge_stop_hook(&mut settings)?;
+    if changed {
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(&path, serde_json::to_string_pretty(&settings)? + "\n")?;
+    }
+    Ok((path, changed))
+}
+
+pub fn claude(dir: &Path) -> Result<PathBuf> {
+    let path = dir.join("skills").join("lore").join("SKILL.md");
     std::fs::create_dir_all(path.parent().unwrap())?;
     std::fs::write(&path, SKILL)?;
     Ok(path)
@@ -90,4 +146,38 @@ pub fn codex() -> Result<PathBuf> {
     };
     std::fs::write(&path, updated)?;
     Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stop_hook_merge_is_idempotent_and_preserving() {
+        let dir = std::env::temp_dir().join(format!("lore-test-claude-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let existing = json!({
+            "model": "opus",
+            "hooks": {
+                "Stop": [{"hooks": [{"type": "command", "command": "echo bye"}]}],
+                "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "x"}]}]
+            }
+        });
+        std::fs::write(dir.join("settings.json"), existing.to_string()).unwrap();
+        assert!(hooks(&dir).unwrap().1);
+        assert!(!hooks(&dir).unwrap().1, "second install changes nothing");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(v["model"], "opus");
+        assert_eq!(v["hooks"]["PreToolUse"], existing["hooks"]["PreToolUse"]);
+        let stop = v["hooks"]["Stop"].as_array().unwrap();
+        assert_eq!(stop.len(), 2);
+        assert_eq!(stop[1]["hooks"][0]["command"], STOP_HOOK);
+
+        let fresh = dir.join("fresh");
+        assert!(hooks(&fresh).unwrap().1);
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(fresh.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(v, json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": STOP_HOOK}]}]}}));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

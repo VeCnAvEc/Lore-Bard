@@ -60,6 +60,9 @@ lore -p socialorbit repo path back ~/code/socialorbit-back
 | `lore serve` | web UI на :7420 |
 | `lore mcp` | MCP-сервер (stdio) |
 | `lore sync` | commit + pull --rebase + push context-репы |
+| `lore ingest [repo] [--since дата_или_sha] [--dry-run]` | новые коммиты code-реп → черновики записей (`draft,ingested`); маркер в `.lore-state/ingest.toml` (коммитится) |
+| `lore stale [--json]` | модули, чей код менялся после обновления их doc (`updated:` во frontmatter) |
+| `lore doctor [--json]` | проверка базы: битый frontmatter, неизвестные модули, висячие `depends_on`, дубли коммитов…; exit 1 при ошибках |
 | `lore projects` / `root` | известные на этом компе проекты / какой выбран |
 
 Виды записей: `fix`, `feature`, `refactor`, `decision`, `incident`, `note`.
@@ -68,11 +71,13 @@ lore -p socialorbit repo path back ~/code/socialorbit-back
 
 - **Claude Code**: `lore install --claude` кладёт skill в `~/.claude/skills/lore/`.
   MCP по желанию: `claude mcp add lore --scope user -- lore mcp`.
+  `lore install --hooks` добавляет Stop-hook (`lore hook stop`) в `~/.claude/settings.json` (или `--claude-dir` / `LORE_CLAUDE_DIR`):
+  агент не закончит работу, пока незаписанные коммиты/правки репы не попали в лог.
 - **Codex**: `lore install --codex` дописывает секцию в `~/.codex/AGENTS.md`; MCP — в `~/.codex/config.toml`:
   `[mcp_servers.lore] command = "lore" args = ["mcp"]`.
 
 MCP-инструменты: `lore_brief`, `lore_list_modules`, `lore_get_module`, `lore_search`,
-`lore_recent_changes`, `lore_log_change`, `lore_upsert_module`.
+`lore_recent_changes`, `lore_log_change`, `lore_upsert_module`, `lore_doctor`, `lore_stale`.
 
 ## Устройство
 
