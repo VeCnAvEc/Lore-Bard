@@ -236,7 +236,8 @@ pub fn scan_repo(repo: &str, path: &Path) -> Result<ScanResult> {
         }
     }
 
-    result.candidates.dedup_by(|a, b| a.id == b.id);
+    let mut seen = std::collections::HashSet::new();
+    result.candidates.retain(|c| seen.insert(c.id.clone()));
     result.candidates.truncate(MAX_CANDIDATES);
     Ok(result)
 }

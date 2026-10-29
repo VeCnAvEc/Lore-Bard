@@ -26,7 +26,7 @@ pub fn parse<T: DeserializeOwned + Default>(src: &str) -> Result<(T, String)> {
             };
             Ok((meta, body.trim_start_matches(['\r', '\n']).to_string()))
         }
-        None => Ok((T::default(), src.to_string())),
+        None => Ok((T::default(), src.strip_prefix('\u{feff}').unwrap_or(src).to_string())),
     }
 }
 

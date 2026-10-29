@@ -339,7 +339,8 @@ impl Workspace {
                 Err(e) => eprintln!("lore: skipping {}: {e:#}", path.display()),
             }
         }
-        out.sort_by(|a, b| b.meta.date.cmp(&a.meta.date));
+        // Tie-break on id so equal timestamps sort the same on every filesystem.
+        out.sort_by(|a, b| b.meta.date.cmp(&a.meta.date).then_with(|| b.meta.id.cmp(&a.meta.id)));
         Ok(out)
     }
 
@@ -426,7 +427,7 @@ impl Workspace {
                 });
             }
         }
-        hits.sort_by(|a, b| b.score.cmp(&a.score));
+        hits.sort_by_key(|h| std::cmp::Reverse(h.score));
         hits.truncate(limit);
         Ok(hits)
     }
