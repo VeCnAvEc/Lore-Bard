@@ -3,11 +3,13 @@
 
 pub mod brief;
 pub mod config;
+pub mod focus;
 pub mod frontmatter;
 pub mod graph;
 pub mod model;
 pub mod registry;
 pub mod scan;
+pub mod search;
 pub mod stats;
 pub mod util;
 pub mod workspace;

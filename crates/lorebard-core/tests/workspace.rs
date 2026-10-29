@@ -233,7 +233,9 @@ fn search_modules_and_entries() {
     assert_eq!(hits.len(), 2);
     assert_eq!(hits[0].kind, "module", "modules get a bonus");
     assert!(hits.iter().any(|h| h.kind == "entry" && h.snippet.contains("jwt expired")));
-    assert!(ws.search("jwt nonexistentword", 10).unwrap().is_empty(), "all terms must match");
+    // BM25 ranks by any matching term: an unknown extra word doesn't hide the hits, unknown words alone find nothing.
+    assert_eq!(ws.search("jwt nonexistentword", 10).unwrap().len(), 2);
+    assert!(ws.search("qqqzzz nonexistentword", 10).unwrap().is_empty());
     assert!(ws.search("   ", 10).unwrap().is_empty());
     assert_eq!(ws.search("jwt", 1).unwrap().len(), 1);
 }

@@ -20,14 +20,14 @@ impl Default for BriefOptions {
 
 const FOCUS_HISTORY: usize = 10;
 
-fn strip_h1(body: &str) -> &str {
+pub(crate) fn strip_h1(body: &str) -> &str {
     match body.trim_start().strip_prefix("# ") {
         Some(rest) => rest.split_once('\n').map(|(_, b)| b.trim_start()).unwrap_or(""),
         None => body.trim_start(),
     }
 }
 
-fn entry_line(e: &Entry) -> String {
+pub(crate) fn entry_line(e: &Entry) -> String {
     let modules = if e.meta.modules.is_empty() { String::new() } else { format!(" · {}", e.meta.modules.join(", ")) };
     format!(
         "- {} · {} · **{}**{modules} · `{}`\n",

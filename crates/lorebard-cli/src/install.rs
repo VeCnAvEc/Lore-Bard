@@ -16,10 +16,14 @@ If the `lore_*` MCP tools are available, prefer them; otherwise use the CLI.
 
 ## 1. Before you start
 
-- `lore brief` — repos, module map, recent changes. Read it once per task.
-- `lore brief -m <module-id>` — full doc + history of the modules you are about to touch.
-- `lore search <words>` — find earlier fixes / explanations ("why is X like this?").
-- `lore module show <id>` — one module doc.
+- `lore tell --for "<the user's request>"` — start here: only the modules relevant to the task
+  (in full, with neighbours) and the past changes that matter, within ~4000 tokens (`--budget N`).
+- `lore brief --files <path>[,<path>]` — context for the files you are about to edit;
+  `lore which <path>` — which module owns a file.
+- `lore search <words>` — ranked search of earlier fixes / explanations ("why is X like this?").
+- `lore module show <id>` — one module doc. `lore brief` — the full map (large; rarely needed).
+
+MCP: `lore_brief` with `task` / `files`, `lore_which`, `lore_search`.
 
 If the command says no project is found, ask the user which project this repo belongs to
 (`lore projects`), then `lore repo add <name> --path .` inside the context repo or pass `--project`.
@@ -61,7 +65,8 @@ const CODEX_END: &str = "<!-- lore:end -->";
 const CODEX_SECTION: &str = r#"## Project memory (lore)
 
 Repos here may belong to a lore project — a shared knowledge base in a separate context repo.
-- At the start of a task run `lore brief` (and `lore brief -m <module-id>` for the modules you touch).
+- At the start of a task run `lore tell --for "<the user's request>"` (or `lore brief --files <paths>`
+  for the files you touch; `lore which <path>` names a file's module).
 - After every completed change run `lore log --kind <fix|feature|refactor|decision> --title "..." -m <ids>
   --request "<user request>" --reason "<why>" --changes "<what/where>" --agent codex`.
 - Update module docs with `lore module set <id> --summary ... --depends-on ...`; finish with `lore sync`.

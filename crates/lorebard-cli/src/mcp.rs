@@ -3,14 +3,18 @@
 use crate::context;
 use anyhow::{Context, Result};
 use lorebard_core::brief::{self, BriefOptions};
+use lorebard_core::focus::{self, FocusOptions};
 use lorebard_core::frontmatter;
 use lorebard_core::model::{ModulePatch, NewEntry};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
 
 const DEFAULT_PROTOCOL: &str = "2025-06-18";
 
-const INSTRUCTIONS: &str = "Project memory shared across repos and machines. Call lore_brief at the start of a task, \
+const INSTRUCTIONS: &str =
+    "Project memory shared across repos and machines. Call lore_brief with `task` (the user's request) \
+and/or `files` at the start of a task, lore_which to find the module of a file, \
 lore_log_change after every completed change (with the user's request, the reason and the changes), and \
 lore_upsert_module when you learn how a module works.";
 
@@ -19,11 +23,23 @@ fn tools() -> Value {
     json!([
         {
             "name": "lore_brief",
-            "description": "Project onboarding: repos, module map, recent changes. Pass module ids to include their full docs and history.",
+            "description": "Project context for the current task. Prefer passing `task` (the user's request in their words) \
+    and/or `files` you will touch: you get only the relevant modules in full, their neighbours and the past changes that \
+    matter, within a token budget. Without them it returns the full onboarding (all modules, recent changes) — large.",
             "inputSchema": {"type": "object", "properties": {
+                "task": {"type": "string", "description": "What you are about to do, e.g. the user's request"},
+                "files": {"type": "array", "items": {"type": "string"}, "description": "Paths you will touch (absolute or relative to cwd)"},
                 "modules": {"type": "array", "items": {"type": "string"}, "description": "Module ids to focus on, e.g. back/auth"},
-                "recent": {"type": "integer", "description": "How many recent changes to list (default 15)"}
+                "budget": {"type": "integer", "description": "Token budget of a focused brief (default 4000, 0 = unlimited)"},
+                "recent": {"type": "integer", "description": "Full brief only: how many recent changes to list (default 15)"}
             }}
+        },
+        {
+            "name": "lore_which",
+            "description": "Which documented module owns each file path (longest module path prefix wins).",
+            "inputSchema": {"type": "object", "properties": {
+                "files": {"type": "array", "items": {"type": "string"}}
+            }, "required": ["files"]}
         },
         {
             "name": "lore_list_modules",
@@ -37,7 +53,7 @@ fn tools() -> Value {
         },
         {
             "name": "lore_search",
-            "description": "Full-text search over module docs and the change log (all words must match).",
+            "description": "Ranked search (BM25, Russian/English stemming, typo-tolerant) over module docs and the change log.",
             "inputSchema": {"type": "object", "properties": {
                 "query": {"type": "string"}, "limit": {"type": "integer"}
             }, "required": ["query"]}
@@ -87,6 +103,10 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty())
 }
 
+fn list_arg<T: serde::de::DeserializeOwned>(args: &Value, key: &str) -> Vec<T> {
+    args.get(key).cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+}
+
 fn usize_arg(args: &Value, key: &str, default: usize) -> usize {
     args.get(key).and_then(|v| v.as_u64()).map(|v| v as usize).unwrap_or(default)
 }
@@ -95,8 +115,30 @@ fn call_tool(name: &str, args: &Value, project: Option<&str>) -> Result<String> 
     let ws = context::open(project)?;
     match name {
         "lore_brief" => {
-            let focus = serde_json::from_value(args.get("modules").cloned().unwrap_or(json!([]))).unwrap_or_default();
-            brief::render(&ws, &BriefOptions { focus, recent: usize_arg(args, "recent", 15) })
+            let modules: Vec<String> = list_arg(args, "modules");
+            let task = str_arg(args, "task").map(String::from);
+            let files: Vec<PathBuf> =
+                list_arg::<String>(args, "files").iter().map(|f| focus::resolve_input(Path::new(f))).collect();
+            let budget = args.get("budget").and_then(|v| v.as_u64()).map(|v| v as usize);
+            if task.is_none() && files.is_empty() && budget.is_none() {
+                brief::render(&ws, &BriefOptions { focus: modules, recent: usize_arg(args, "recent", 15) })
+            } else {
+                focus::render(&ws, &FocusOptions { task, files, modules, budget })
+            }
+        }
+        "lore_which" => {
+            let modules = ws.modules()?;
+            let map = focus::PathMap::new(&ws, &modules);
+            let files: Vec<String> = list_arg(args, "files");
+            Ok(files
+                .iter()
+                .map(|f| match map.owner(&focus::resolve_input(Path::new(f))) {
+                    Some(o) => {
+                        format!("{f} → {} ({}; matched `{}`)\n", o.module.meta.id, o.module.meta.title, o.prefix)
+                    }
+                    None => format!("{f} → no module\n"),
+                })
+                .collect())
         }
         "lore_list_modules" => {
             let mut out = String::new();
