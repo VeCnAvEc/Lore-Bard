@@ -120,7 +120,13 @@ fn call_tool(name: &str, args: &Value, project: Option<&str>) -> Result<String> 
             if !history.is_empty() {
                 out += "\n\n## Change history\n\n";
                 for e in history.iter().take(15) {
-                    out += &format!("- {} · {} · {} · `{}`\n", e.meta.date.format("%Y-%m-%d"), e.meta.kind, e.meta.title, e.meta.id);
+                    out += &format!(
+                        "- {} · {} · {} · `{}`\n",
+                        e.meta.date.format("%Y-%m-%d"),
+                        e.meta.kind,
+                        e.meta.title,
+                        e.meta.id
+                    );
                 }
             }
             Ok(out)
@@ -142,7 +148,20 @@ fn call_tool(name: &str, args: &Value, project: Option<&str>) -> Result<String> 
             if entries.is_empty() {
                 return Ok("No changes recorded.".into());
             }
-            Ok(entries.iter().take(limit).map(|e| format!("---\nid: {} · {} · {} · modules: {}\n{}\n", e.meta.id, e.meta.date, e.meta.kind, e.meta.modules.join(", "), e.body.trim())).collect())
+            Ok(entries
+                .iter()
+                .take(limit)
+                .map(|e| {
+                    format!(
+                        "---\nid: {} · {} · {} · modules: {}\n{}\n",
+                        e.meta.id,
+                        e.meta.date,
+                        e.meta.kind,
+                        e.meta.modules.join(", "),
+                        e.body.trim()
+                    )
+                })
+                .collect())
         }
         "lore_log_change" => {
             let mut new: NewEntry = serde_json::from_value(args.clone()).context("invalid arguments")?;

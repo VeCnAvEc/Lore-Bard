@@ -21,13 +21,42 @@ pub struct ScanResult {
 }
 
 const NOISE: &[&str] = &[
-    "node_modules", "target", "dist", "build", "out", "coverage", "vendor", "tmp", "public", "assets",
-    "static", "docs", "test", "tests", "__tests__", "__pycache__", "migrations", "scripts", "bin", "obj",
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    "out",
+    "coverage",
+    "vendor",
+    "tmp",
+    "public",
+    "assets",
+    "static",
+    "docs",
+    "test",
+    "tests",
+    "__tests__",
+    "__pycache__",
+    "migrations",
+    "scripts",
+    "bin",
+    "obj",
 ];
 
 const SOURCE_ROOTS: &[&str] = &[
-    "src/modules", "src/features", "src/domains", "src/app", "app", "src", "lib", "internal", "pkg",
-    "packages", "apps", "services", "modules",
+    "src/modules",
+    "src/features",
+    "src/domains",
+    "src/app",
+    "app",
+    "src",
+    "lib",
+    "internal",
+    "pkg",
+    "packages",
+    "apps",
+    "services",
+    "modules",
 ];
 
 const MAX_CANDIDATES: usize = 80;
@@ -76,8 +105,13 @@ pub fn detect_stack(path: &Path) -> Vec<String> {
     if let Ok(text) = std::fs::read_to_string(path.join("package.json")) {
         stack.push(if path.join("tsconfig.json").is_file() { "typescript" } else { "node" }.to_string());
         for (dep, label) in [
-            ("\"next\"", "next"), ("\"react\"", "react"), ("\"vue\"", "vue"), ("\"svelte\"", "svelte"),
-            ("\"@nestjs/core\"", "nestjs"), ("\"express\"", "express"), ("\"@angular/core\"", "angular"),
+            ("\"next\"", "next"),
+            ("\"react\"", "react"),
+            ("\"vue\"", "vue"),
+            ("\"svelte\"", "svelte"),
+            ("\"@nestjs/core\"", "nestjs"),
+            ("\"express\"", "express"),
+            ("\"@angular/core\"", "angular"),
         ] {
             if text.contains(dep) {
                 stack.push(label.to_string());
@@ -85,8 +119,13 @@ pub fn detect_stack(path: &Path) -> Vec<String> {
         }
     }
     for (file, label) in [
-        ("go.mod", "go"), ("pyproject.toml", "python"), ("requirements.txt", "python"),
-        ("composer.json", "php"), ("Gemfile", "ruby"), ("pom.xml", "java"), ("build.gradle", "jvm"),
+        ("go.mod", "go"),
+        ("pyproject.toml", "python"),
+        ("requirements.txt", "python"),
+        ("composer.json", "php"),
+        ("Gemfile", "ruby"),
+        ("pom.xml", "java"),
+        ("build.gradle", "jvm"),
         ("pubspec.yaml", "dart"),
     ] {
         if path.join(file).is_file() && !stack.iter().any(|s| s == label) {
@@ -136,7 +175,8 @@ fn npm_members(root: &Path) -> Vec<PathBuf> {
 }
 
 fn npm_package(dir: &Path) -> Option<(String, Vec<String>)> {
-    let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("package.json")).ok()?).ok()?;
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("package.json")).ok()?).ok()?;
     let name = json.get("name")?.as_str()?.to_string();
     let deps = ["dependencies", "devDependencies", "peerDependencies"]
         .iter()

@@ -33,14 +33,9 @@ pub fn normalize_module_id(id: &str) -> Result<String> {
 }
 
 pub fn rel_slash(path: &Path, base: &Path) -> String {
-    path.strip_prefix(base)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
+    path.strip_prefix(base).unwrap_or(path).to_string_lossy().replace('\\', "/")
 }
 
 pub fn first_heading(body: &str) -> Option<String> {
-    body.lines()
-        .find_map(|l| l.strip_prefix("# "))
-        .map(|s| s.trim().to_string())
+    body.lines().find_map(|l| l.strip_prefix("# ")).map(|s| s.trim().to_string())
 }

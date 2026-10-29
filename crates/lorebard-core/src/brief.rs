@@ -106,17 +106,15 @@ pub fn render(ws: &Workspace, opts: &BriefOptions) -> Result<String> {
         if !m.meta.depends_on.is_empty() {
             out += &format!("Depends on: {}\n", m.meta.depends_on.join(", "));
         }
-        let used_by: Vec<&str> = modules
-            .iter()
-            .filter(|o| o.meta.depends_on.contains(&m.meta.id))
-            .map(|o| o.meta.id.as_str())
-            .collect();
+        let used_by: Vec<&str> =
+            modules.iter().filter(|o| o.meta.depends_on.contains(&m.meta.id)).map(|o| o.meta.id.as_str()).collect();
         if !used_by.is_empty() {
             out += &format!("Used by: {}\n", used_by.join(", "));
         }
         out += &format!("\n{}\n", strip_h1(&m.body).trim_end());
 
-        let history: Vec<&Entry> = entries.iter().filter(|e| e.meta.modules.contains(&m.meta.id)).take(FOCUS_HISTORY).collect();
+        let history: Vec<&Entry> =
+            entries.iter().filter(|e| e.meta.modules.contains(&m.meta.id)).take(FOCUS_HISTORY).collect();
         if !history.is_empty() {
             out += &format!("\n### History of `{}`\n", m.meta.id);
             for e in history {
