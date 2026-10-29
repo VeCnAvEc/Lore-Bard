@@ -1,6 +1,6 @@
 use crate::config::{LocalConfig, Manifest, ProjectInfo, RepoSpec, LOCAL_FILE, MANIFEST};
 use crate::frontmatter;
-use crate::model::{Entry, EntryMeta, Module, ModuleMeta, ModulePatch, NewEntry, SearchHit, ENTRY_KINDS};
+use crate::model::{Entry, EntryMeta, EntryPatch, Module, ModuleMeta, ModulePatch, NewEntry, SearchHit, ENTRY_KINDS};
 use crate::util::{first_heading, normalize_module_id, rel_slash, slugify};
 use anyhow::{bail, Context, Result};
 use chrono::{SubsecRound, Utc};
@@ -80,6 +80,23 @@ fn snippet(body: &str, terms: &[String]) -> String {
         .or(matching.first())
         .map(|l| truncate(l.trim(), 160))
         .unwrap_or_default()
+}
+
+fn normalize_kind(kind: &str) -> Result<String> {
+    let kind = if kind.trim().is_empty() { "note".to_string() } else { kind.trim().to_lowercase() };
+    if !ENTRY_KINDS.contains(&kind.as_str()) {
+        bail!("unknown kind `{kind}`; expected one of: {}", ENTRY_KINDS.join(", "));
+    }
+    Ok(kind)
+}
+
+/// Body without a leading `# heading` line.
+fn strip_h1(body: &str) -> &str {
+    let b = body.trim_start();
+    match b.strip_prefix("# ") {
+        Some(rest) => rest.split_once('\n').map_or("", |(_, r)| r),
+        None => b,
+    }
 }
 
 fn md_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
@@ -365,10 +382,7 @@ impl Workspace {
         if title.is_empty() {
             bail!("entry title is required");
         }
-        let kind = if new.kind.trim().is_empty() { "note".to_string() } else { new.kind.trim().to_lowercase() };
-        if !ENTRY_KINDS.contains(&kind.as_str()) {
-            bail!("unknown kind `{kind}`; expected one of: {}", ENTRY_KINDS.join(", "));
-        }
+        let kind = normalize_kind(&new.kind)?;
         let modules = new.modules.iter().map(|m| normalize_module_id(m)).collect::<Result<Vec<_>>>()?;
 
         let now = new.date.unwrap_or_else(Utc::now).trunc_subsecs(0);
@@ -398,6 +412,46 @@ impl Workspace {
         let path = dir.join(format!("{id}.md"));
         std::fs::write(&path, frontmatter::render(&meta, &body)?)?;
         Ok(Entry { meta, body, file: rel_slash(&path, &self.root) })
+    }
+
+    /// The entry with this id (ids are looked up, never used as paths).
+    pub fn entry(&self, id: &str) -> Result<Option<Entry>> {
+        Ok(self.entries()?.into_iter().find(|e| e.meta.id == id))
+    }
+
+    /// Edits an entry in place, keeping its id, date and file.
+    pub fn update_entry(&self, id: &str, patch: EntryPatch) -> Result<Entry> {
+        let Entry { mut meta, body, file } = self.entry(id)?.with_context(|| format!("no entry `{id}`"))?;
+        if let Some(v) = patch.title {
+            let v = v.trim();
+            if v.is_empty() {
+                bail!("entry title is required");
+            }
+            meta.title = v.to_string();
+        }
+        if let Some(v) = patch.kind {
+            meta.kind = normalize_kind(&v)?;
+        }
+        if let Some(v) = patch.modules {
+            meta.modules = v.iter().filter(|m| !m.trim().is_empty()).map(|m| normalize_module_id(m)).collect::<Result<_>>()?;
+        }
+        if let Some(v) = patch.tags {
+            meta.tags = v.into_iter().filter(|t| !t.trim().is_empty()).collect();
+        }
+        if let Some(v) = patch.commits {
+            meta.commits = v.into_iter().filter(|c| !c.trim().is_empty()).collect();
+        }
+        let rest = patch.body.unwrap_or_else(|| strip_h1(&body).to_string());
+        let body = format!("# {}\n\n{}\n", meta.title, strip_h1(&rest).trim());
+        let path = self.root.join(&file);
+        std::fs::write(&path, frontmatter::render(&meta, &body)?)?;
+        Ok(Entry { meta, body, file })
+    }
+
+    pub fn delete_entry(&self, id: &str) -> Result<Entry> {
+        let entry = self.entry(id)?.with_context(|| format!("no entry `{id}`"))?;
+        std::fs::remove_file(self.root.join(&entry.file))?;
+        Ok(entry)
     }
 
     // ---- search ---------------------------------------------------------

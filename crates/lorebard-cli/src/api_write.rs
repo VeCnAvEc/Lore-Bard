@@ -1,0 +1,65 @@
+//! Write endpoints of the web API: edit modules and log entries from the browser.
+//! Guarded by `X-Lore-Write: 1` (see `serve::write_guard`).
+
+use crate::context;
+use crate::serve::{ws, ApiResult, AppError, Params, Shared};
+use axum::extract::Query;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use lorebard_core::model::{EntryPatch, ModulePatch, NewEntry};
+use serde_json::{json, Value};
+
+fn id_param(q: &std::collections::HashMap<String, String>) -> Result<String, AppError> {
+    q.get("id").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).ok_or_else(|| AppError::bad(anyhow::anyhow!("`id` is required")))
+}
+
+fn not_found(what: &str, id: &str) -> AppError {
+    AppError(StatusCode::NOT_FOUND, anyhow::anyhow!("no {what} `{id}`"))
+}
+
+/// `PUT /api/module?id=` — body: `ModulePatch` fields (without `id`); creates or updates.
+pub async fn put_module(s: Shared, Query(q): Params, Json(mut body): Json<Value>) -> Result<Response, AppError> {
+    let ws = ws(&s, &q)?;
+    let Value::Object(map) = &mut body else { return Err(AppError::bad(anyhow::anyhow!("expected a JSON object"))) };
+    map.insert("id".into(), json!(id_param(&q)?));
+    let patch: ModulePatch = serde_json::from_value(body).map_err(AppError::bad)?;
+    let (module, created) = ws.upsert_module(patch).map_err(AppError::bad)?;
+    let status = if created { StatusCode::CREATED } else { StatusCode::OK };
+    Ok((status, Json(module)).into_response())
+}
+
+/// `POST /api/entries` — body: `NewEntry`. Author defaults to the git user of the context repo.
+pub async fn post_entry(s: Shared, Query(q): Params, Json(mut new): Json<NewEntry>) -> Result<Response, AppError> {
+    let ws = ws(&s, &q)?;
+    if new.agent.as_deref().map_or(true, str::is_empty) {
+        new.agent = Some("web".into());
+    }
+    if new.author.as_deref().map_or(true, str::is_empty) {
+        new.author = context::git_user(&ws.root);
+    }
+    let entry = ws.add_entry(new).map_err(AppError::bad)?;
+    Ok((StatusCode::CREATED, Json(entry)).into_response())
+}
+
+pub async fn get_entry(s: Shared, Query(q): Params) -> ApiResult {
+    let id = id_param(&q)?;
+    let entry = ws(&s, &q)?.entry(&id)?.ok_or_else(|| not_found("entry", &id))?;
+    Ok(Json(serde_json::to_value(entry)?))
+}
+
+/// `PUT /api/entry?id=` — body: `EntryPatch`; id, date and file are preserved.
+pub async fn put_entry(s: Shared, Query(q): Params, Json(patch): Json<EntryPatch>) -> ApiResult {
+    let ws = ws(&s, &q)?;
+    let id = id_param(&q)?;
+    ws.entry(&id)?.ok_or_else(|| not_found("entry", &id))?;
+    Ok(Json(serde_json::to_value(ws.update_entry(&id, patch).map_err(AppError::bad)?)?))
+}
+
+pub async fn delete_entry(s: Shared, Query(q): Params) -> ApiResult {
+    let ws = ws(&s, &q)?;
+    let id = id_param(&q)?;
+    ws.entry(&id)?.ok_or_else(|| not_found("entry", &id))?;
+    let entry = ws.delete_entry(&id)?;
+    Ok(Json(json!({ "deleted": entry.meta.id, "file": entry.file })))
+}

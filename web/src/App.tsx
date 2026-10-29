@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'r
 import { api, formatDate, repoColor, type Entry, type Graph, type Hit, type Module, type Project, type Repo } from './api'
 import GraphView from './GraphView'
 import Markdown from './Markdown'
+import { Commits, EditModuleButton, EditorProvider, EntryActions, NewEntryButton, NewModuleButton } from './Editors'
+import ProjectSwitcher from './ProjectSwitcher'
+import { ToastProvider } from './Toasts'
 
 type Tab = 'graph' | 'timeline' | 'brief'
 
@@ -63,10 +66,23 @@ export default function App() {
     setSelected(id)
   }
 
+  const switchProject = () => {
+    setSelected(null)
+    setHidden(new Set())
+    reload()
+  }
+
+  const onSaved = (openModule?: string) => {
+    reload()
+    if (openModule) setSelected(openModule)
+  }
+
   if (error && !project) return <div className="fatal">Cannot reach the lore API: {error}</div>
   if (!project) return <div className="fatal">Loading…</div>
 
   return (
+    <ToastProvider>
+    <EditorProvider graph={graph} repos={project.repos} onSaved={onSaved}>
     <div className="app">
       <header className="topbar">
         <div className="brand">
@@ -75,6 +91,7 @@ export default function App() {
             <div className="project-name">{project.name}</div>
             {project.description && <div className="project-desc">{project.description}</div>}
           </div>
+          <ProjectSwitcher current={project.name} onSwitch={switchProject} />
         </div>
         <nav className="tabs">
           {(['graph', 'timeline', 'brief'] as Tab[]).map((t) => (
@@ -118,6 +135,8 @@ export default function App() {
         )}
       </div>
     </div>
+    </EditorProvider>
+    </ToastProvider>
   )
 }
 
@@ -158,6 +177,7 @@ function Sidebar(props: {
         Modules <span className="muted">{graph.nodes.filter((n) => !n.missing).length}</span>
       </div>
       <input className="filter" placeholder="Filter modules…" value={filter} onChange={(e) => setFilter(e.target.value)} />
+      <NewModuleButton />
       <div className="module-list">
         {groups.map(
           (g) =>
@@ -243,11 +263,8 @@ function EntryCard({ entry, repos, onOpen, defaultOpen = false }: { entry: Entry
         ))}
         {entry.agent && <span className="muted small">by {entry.agent}</span>}
         {entry.author && <span className="muted small">· {entry.author}</span>}
-        {entry.commits?.map((c) => (
-          <code key={c} className="small">
-            {c}
-          </code>
-        ))}
+        <Commits entry={entry} />
+        <EntryActions entry={entry} />
       </div>
       {expanded && <Markdown>{stripH1(entry.body)}</Markdown>}
     </article>
@@ -275,6 +292,7 @@ function Timeline({ repos, version, onOpen }: { repos: Repo[]; version: number; 
       <div className="pane-inner">
         <div className="toolbar">
           <h2>Change log</h2>
+          <NewEntryButton />
           <div className="kind-filters">
             {KINDS.map((k) => (
               <button key={k} className={`kind kind-${k} ${kinds.has(k) ? 'on' : kinds.size ? 'off' : ''}`} onClick={() => toggle(k)}>
@@ -369,6 +387,7 @@ function ModulePanel(props: {
         <div className="panel-body">
           <p className="muted">This module is referenced as a dependency but has no doc yet.</p>
           <pre>lore module set {id} --summary "..."</pre>
+          <EditModuleButton id={id} create />
         </div>
       )}
 
@@ -419,6 +438,8 @@ function ModulePanel(props: {
             <button className="btn" onClick={copyBrief}>
               {copied ? 'Copied' : 'Copy brief for agent'}
             </button>
+            <EditModuleButton id={id} />
+            <NewEntryButton modules={[id]} className="btn ghost" />
             <span className="muted small">{data.module.file}</span>
           </div>
 

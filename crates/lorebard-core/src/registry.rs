@@ -18,7 +18,11 @@ pub struct Registry {
     pub projects: Vec<ProjectRef>,
 }
 
+/// `$LORE_HOME/registry.toml`, by default `~/.lore/registry.toml`.
 fn registry_path() -> Result<PathBuf> {
+    if let Some(dir) = std::env::var_os("LORE_HOME").filter(|d| !d.is_empty()) {
+        return Ok(PathBuf::from(dir).join("registry.toml"));
+    }
     let home = dirs::home_dir().context("cannot determine home directory")?;
     Ok(home.join(".lore").join("registry.toml"))
 }

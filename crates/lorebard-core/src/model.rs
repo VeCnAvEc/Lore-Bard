@@ -130,6 +130,18 @@ impl NewEntry {
     }
 }
 
+/// Edit of an existing entry: `None` fields are left untouched; id, date and file stay.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct EntryPatch {
+    pub title: Option<String>,
+    pub kind: Option<String>,
+    pub modules: Option<Vec<String>>,
+    pub tags: Option<Vec<String>>,
+    pub commits: Option<Vec<String>>,
+    /// Markdown body without the `# title` heading (it is regenerated from the title).
+    pub body: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SearchHit {
     pub kind: &'static str,
