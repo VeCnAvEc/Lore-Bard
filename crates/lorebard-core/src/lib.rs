@@ -1,0 +1,14 @@
+//! Core of lore: a git-backed, markdown knowledge base that keeps the context
+//! of a multi-repo application for AI agents.
+
+pub mod brief;
+pub mod config;
+pub mod frontmatter;
+pub mod graph;
+pub mod model;
+pub mod registry;
+pub mod scan;
+pub mod util;
+pub mod workspace;
+
+pub use workspace::Workspace;

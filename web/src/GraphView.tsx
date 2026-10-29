@@ -1,0 +1,601 @@
+import dagre from '@dagrejs/dagre'
+import {
+  applyNodeChanges,
+  Background,
+  Controls,
+  Handle,
+  MarkerType,
+  MiniMap,
+  Panel,
+  Position,
+  ReactFlow,
+  ReactFlowProvider,
+  useReactFlow,
+  type Edge,
+  type Node,
+  type NodeChange,
+  type NodeProps,
+} from '@xyflow/react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { repoColor, type Graph, type GraphEdge, type GraphNode, type Repo } from './api'
+
+const NODE_W = 196
+const NODE_H = 60
+const GROUP_PAD = 18
+const GROUP_HEADER = 26
+const HOT_DAYS = 7
+
+const OUT_COLOR = '#38bdf8' // focus → dependency ("uses")
+const IN_COLOR = '#f5a524' // dependent → focus ("used by")
+const IDLE_COLOR = '#7d8396'
+
+/** Infrastructure modules almost everything depends on; their edges hide the real structure. */
+const BASE_RE = /\/(common|config|database|lib|queues|app|api-client|ui|utils|shared|core)$/
+const isBase = (id: string) => BASE_RE.test(id)
+
+type Dir = 'LR' | 'TB'
+type XY = { x: number; y: number }
+
+type ModuleData = {
+  id: string
+  title: string
+  entries: number
+  missing: boolean
+  hot: boolean
+  base: boolean
+  color: string
+  group: string
+  dir: Dir
+}
+
+type RepoData = { label: string; color: string; count: number }
+
+// ---- persisted per-viewer preferences ----------------------------------------
+
+function load<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key)
+    return raw ? (JSON.parse(raw) as T) : fallback
+  } catch {
+    return fallback
+  }
+}
+
+function save(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value))
+  } catch {
+    /* storage unavailable: preferences just won't persist */
+  }
+}
+
+// ---- nodes ---------------------------------------------------------------------
+
+function ModuleNode({ data }: NodeProps) {
+  const d = data as ModuleData
+  const [target, source] = d.dir === 'LR' ? [Position.Left, Position.Right] : [Position.Top, Position.Bottom]
+  return (
+    <div className={`gnode ${d.missing ? 'missing' : ''} ${d.base ? 'base' : ''}`} style={{ '--c': d.color } as CSSProperties}>
+      <Handle type="target" position={target} />
+      <span className="gnode-rel" />
+      <div className="gnode-title">
+        {d.hot && <span className="hot-dot" title={`Изменялся за последние ${HOT_DAYS} дней`} />}
+        {d.title}
+      </div>
+      <div className="gnode-id">{d.missing ? `${d.id} · нет описания` : d.id}</div>
+      {d.entries > 0 && (
+        <span className="gnode-badge" title={`${d.entries} записей в логе`}>
+          {d.entries}
+        </span>
+      )}
+      <Handle type="source" position={source} />
+    </div>
+  )
+}
+
+function RepoNode({ data }: NodeProps) {
+  const d = data as RepoData
+  return (
+    <div className="grepo" style={{ '--c': d.color } as CSSProperties}>
+      <span className="grepo-handle" title="Перетащите, чтобы сдвинуть всю группу">
+        {d.label} <em>{d.count}</em>
+      </span>
+    </div>
+  )
+}
+
+const nodeTypes = { module: ModuleNode, repo: RepoNode }
+
+// ---- layout ----------------------------------------------------------------------
+
+function dagreLayout(nodes: GraphNode[], links: GraphEdge[], dir: Dir, grouped: boolean): Record<string, XY> {
+  const g = new dagre.graphlib.Graph({ compound: grouped })
+  g.setGraph({ rankdir: dir, nodesep: 30, ranksep: grouped ? 90 : 120, marginx: 40, marginy: 40 })
+  g.setDefaultEdgeLabel(() => ({}))
+  for (const n of nodes) {
+    g.setNode(n.id, { width: NODE_W, height: NODE_H })
+    if (grouped) {
+      const group = `repo:${n.repo ?? 'shared'}`
+      if (!g.hasNode(group)) g.setNode(group, {})
+      g.setParent(n.id, group)
+    }
+  }
+  for (const e of links) g.setEdge(e.source, e.target)
+  dagre.layout(g)
+  const out: Record<string, XY> = {}
+  for (const n of nodes) {
+    const p = g.node(n.id)
+    out[n.id] = { x: p.x - NODE_W / 2, y: p.y - NODE_H / 2 }
+  }
+  return out
+}
+
+function moduleData(n: GraphNode, repos: Repo[], dir: Dir, now: number): ModuleData {
+  return {
+    id: n.id,
+    title: n.title,
+    entries: n.entries,
+    missing: n.missing,
+    hot: !!n.last_change && now - new Date(n.last_change).getTime() < HOT_DAYS * 86400_000,
+    base: isBase(n.id),
+    color: repoColor(repos, n.repo),
+    group: `repo:${n.repo ?? 'shared'}`,
+    dir,
+  }
+}
+
+/** Recomputes every repo frame from the current positions of its modules. */
+function withGroups(nodes: Node[], repos: Repo[], grouped: boolean): Node[] {
+  const modules = nodes.filter((n) => n.type === 'module')
+  if (!grouped) return modules
+  const bounds = new Map<string, { x0: number; y0: number; x1: number; y1: number; count: number }>()
+  for (const m of modules) {
+    const g = (m.data as ModuleData).group
+    const b = bounds.get(g) ?? { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity, count: 0 }
+    b.x0 = Math.min(b.x0, m.position.x)
+    b.y0 = Math.min(b.y0, m.position.y)
+    b.x1 = Math.max(b.x1, m.position.x + NODE_W)
+    b.y1 = Math.max(b.y1, m.position.y + NODE_H)
+    b.count++
+    bounds.set(g, b)
+  }
+  const groups: Node[] = [...bounds].map(([id, b]) => {
+    const width = b.x1 - b.x0 + GROUP_PAD * 2
+    const height = b.y1 - b.y0 + GROUP_PAD * 2 + GROUP_HEADER
+    const name = id.slice(5)
+    return {
+      id,
+      type: 'repo',
+      position: { x: b.x0 - GROUP_PAD, y: b.y0 - GROUP_PAD - GROUP_HEADER },
+      width,
+      height,
+      style: { width, height },
+      data: { label: name, color: repoColor(repos, name), count: b.count } satisfies RepoData,
+      dragHandle: '.grepo-handle',
+      selectable: false,
+      zIndex: -1,
+    }
+  })
+  return [...groups, ...modules]
+}
+
+// ---- zoom -------------------------------------------------------------------------
+
+const MIN_ZOOM = 0.08
+const MAX_ZOOM = 2.5
+/** log2 zoom change per pixel of wheel delta; React Flow uses 0.002 off macOS, which makes pinch crawl. */
+const PINCH_SPEED = 0.012
+/** Cap per event so a mouse wheel notch (deltaY ≈ 100) zooms ~1.4×, not 4×. */
+const MAX_STEP = 0.5
+
+/**
+ * Touchpad pinch (and Ctrl + wheel) arrive as `wheel` events with ctrlKey. We handle them ourselves,
+ * zooming around the cursor, and leave plain two-finger scroll to React Flow's panning.
+ */
+function usePinchZoom(rf: ReturnType<typeof useReactFlow>) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return
+      if ((e.target as HTMLElement).closest('.nowheel')) return
+      e.preventDefault()
+      e.stopPropagation()
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1
+      const step = Math.max(-MAX_STEP, Math.min(MAX_STEP, -e.deltaY * unit * PINCH_SPEED))
+      const { x, y, zoom } = rf.getViewport()
+      const next = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom * Math.pow(2, step)))
+      if (next === zoom) return
+      const rect = el.getBoundingClientRect()
+      const px = e.clientX - rect.left
+      const py = e.clientY - rect.top
+      rf.setViewport({ x: px - ((px - x) * next) / zoom, y: py - ((py - y) * next) / zoom, zoom: next })
+    }
+    el.addEventListener('wheel', onWheel, { capture: true, passive: false })
+    return () => el.removeEventListener('wheel', onWheel, { capture: true })
+  }, [rf])
+  return ref
+}
+
+// ---- component ---------------------------------------------------------------------
+
+type Props = {
+  graph: Graph
+  repos: Repo[]
+  hidden: Set<string>
+  selected: string | null
+  onSelect: (id: string | null) => void
+  storageKey: string
+}
+
+export default function GraphView(props: Props) {
+  if (props.graph.nodes.length === 0) {
+    return (
+      <div className="empty">
+        <h2>Модулей пока нет</h2>
+        <p>Подключите репозиторий и найдите в нём модули:</p>
+        <pre>lore repo add back --path ../my-back{'\n'}lore scan</pre>
+      </div>
+    )
+  }
+  return (
+    <ReactFlowProvider>
+      <Flow {...props} />
+    </ReactFlowProvider>
+  )
+}
+
+function Flow({ graph, repos, hidden, selected, onSelect, storageKey }: Props) {
+  const rf = useReactFlow()
+  const wrapRef = usePinchZoom(rf)
+  const [dir, setDir] = useState<Dir>(() => load(`${storageKey}:dir`, 'LR'))
+  const [hideBase, setHideBase] = useState<boolean>(() => load(`${storageKey}:hideBase`, true))
+  const [neighbourhood, setNeighbourhood] = useState(false)
+  const [legendOpen, setLegendOpen] = useState<boolean>(() => load(`${storageKey}:legend`, false))
+  const toggleLegend = () => {
+    setLegendOpen(!legendOpen)
+    save(`${storageKey}:legend`, !legendOpen)
+  }
+  const [nodes, setNodes] = useState<Node[]>([])
+  const [hover, setHover] = useState<string | null>(null)
+
+  const focusMode = neighbourhood && !!selected && graph.nodes.some((n) => n.id === selected)
+  const posKey = `${storageKey}:pos:${dir}`
+
+  // What is on the canvas: all visible repos, or only the selected module and its neighbours.
+  const { visible, layoutLinks } = useMemo(() => {
+    if (focusMode) {
+      const ids = new Set([selected!])
+      for (const e of graph.edges) {
+        if (e.source === selected) ids.add(e.target)
+        if (e.target === selected) ids.add(e.source)
+      }
+      const links = graph.edges.filter((e) => (e.source === selected || e.target === selected) && ids.has(e.source) && ids.has(e.target))
+      return { visible: graph.nodes.filter((n) => ids.has(n.id)), layoutLinks: links }
+    }
+    const nodes = graph.nodes.filter((n) => !hidden.has(n.repo ?? 'shared'))
+    const ids = new Set(nodes.map((n) => n.id))
+    const links = graph.edges.filter((e) => ids.has(e.source) && ids.has(e.target) && !(hideBase && isBase(e.target)))
+    return { visible: nodes, layoutLinks: links }
+  }, [graph, hidden, hideBase, focusMode, selected])
+
+  const visibleIds = useMemo(() => new Set(visible.map((n) => n.id)), [visible])
+  const structure = useMemo(
+    () => `${focusMode ? 'nb:' + selected : 'all'}#` + visible.map((n) => n.id).join('|') + '#' + layoutLinks.map((e) => `${e.source}>${e.target}`).join('|'),
+    [visible, layoutLinks, focusMode, selected],
+  )
+
+  const fit = useCallback(() => rf.fitView({ padding: 0.15, duration: 500 }), [rf])
+
+  const rebuild = useCallback(
+    (useSaved: boolean) => {
+      const auto = dagreLayout(visible, layoutLinks, dir, !focusMode)
+      const saved: Record<string, XY> = useSaved && !focusMode ? load(posKey, {}) : {}
+      const now = Date.now()
+      const modules: Node[] = visible.map((n) => ({
+        id: n.id,
+        type: 'module',
+        position: saved[n.id] ?? auto[n.id],
+        width: NODE_W,
+        height: NODE_H,
+        data: moduleData(n, repos, dir, now),
+      }))
+      setNodes(withGroups(modules, repos, !focusMode))
+      requestAnimationFrame(() => requestAnimationFrame(fit))
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [structure, dir, posKey, repos, fit],
+  )
+
+  useEffect(() => rebuild(true), [rebuild])
+
+  // Data-only refresh (entry counts, titles): patch in place, keep positions.
+  useEffect(() => {
+    const now = Date.now()
+    const byId = new Map(graph.nodes.map((n) => [n.id, n]))
+    setNodes((nds) => nds.map((n) => (byId.has(n.id) ? { ...n, data: moduleData(byId.get(n.id)!, repos, dir, now) } : n)))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [graph])
+
+  const onNodesChange = useCallback(
+    (changes: NodeChange[]) =>
+      setNodes((prev) => {
+        let next = applyNodeChanges(changes, prev)
+        // Dragging a repo frame drags all of its modules with it.
+        for (const ch of changes) {
+          if (ch.type !== 'position' || !ch.position || !ch.id.startsWith('repo:')) continue
+          const old = prev.find((n) => n.id === ch.id)
+          if (!old) continue
+          const dx = ch.position.x - old.position.x
+          const dy = ch.position.y - old.position.y
+          next = next.map((n) =>
+            n.type === 'module' && (n.data as ModuleData).group === ch.id
+              ? { ...n, position: { x: n.position.x + dx, y: n.position.y + dy } }
+              : n,
+          )
+        }
+        return withGroups(next, repos, !focusMode)
+      }),
+    [repos, focusMode],
+  )
+
+  const persist = useCallback(() => {
+    if (focusMode) return
+    setNodes((nds) => {
+      const pos: Record<string, XY> = load(posKey, {})
+      for (const n of nds) if (n.type === 'module') pos[n.id] = n.position
+      save(posKey, pos)
+      return nds
+    })
+  }, [posKey, focusMode])
+
+  // Fly to the selected module (sidebar, search, click). Not in neighbourhood mode — it refits instead.
+  const lastSelected = useRef<string | null>(null)
+  useEffect(() => {
+    if (!selected) {
+      lastSelected.current = null
+      setNeighbourhood(false)
+      return
+    }
+    if (focusMode || selected === lastSelected.current) return
+    const n = nodes.find((x) => x.id === selected)
+    if (!n) return
+    lastSelected.current = selected
+    rf.setCenter(n.position.x + NODE_W / 2, n.position.y + NODE_H / 2, { zoom: Math.max(rf.getZoom(), 0.95), duration: 650 })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected, nodes.length, focusMode])
+
+  // Keyboard: Esc clears the selection, F fits, N toggles the neighbourhood view.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement
+      if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable) return
+      const k = e.key.toLowerCase()
+      if (k === 'escape') onSelect(null)
+      if (k === 'f' || k === 'а') fit()
+      if ((k === 'n' || k === 'т') && selected) setNeighbourhood((v) => !v)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onSelect, fit, selected])
+
+  // ---- relations of the focused module (hover wins over selection) ----
+  const focus = hover ?? selected
+  const rel = useMemo(() => {
+    const uses = new Set<string>()
+    const usedBy = new Set<string>()
+    if (focus)
+      for (const e of graph.edges) {
+        if (e.source === focus) uses.add(e.target)
+        if (e.target === focus) usedBy.add(e.source)
+      }
+    return { uses, usedBy }
+  }, [focus, graph.edges])
+
+  const shownNodes = useMemo(
+    () =>
+      nodes.map((n) => {
+        if (n.type !== 'module') return n
+        const cls = !focus
+          ? ''
+          : n.id === focus
+            ? 'is-focus'
+            : rel.uses.has(n.id) && rel.usedBy.has(n.id)
+              ? 'is-both'
+              : rel.uses.has(n.id)
+                ? 'is-dep'
+                : rel.usedBy.has(n.id)
+                  ? 'is-user'
+                  : 'is-dim'
+        const full = [cls, n.id === selected && 'is-selected'].filter(Boolean).join(' ')
+        return full === (n.className ?? '') ? n : { ...n, className: full }
+      }),
+    [nodes, selected, focus, rel],
+  )
+
+  const edges: Edge[] = useMemo(() => {
+    const repoOf = new Map(graph.nodes.map((n) => [n.id, n.repo]))
+    // Base-module edges are hidden from the layout, but always drawn for the focused module.
+    const drawn = new Map(layoutLinks.map((e) => [`${e.source}->${e.target}`, e]))
+    if (focus)
+      for (const e of graph.edges)
+        if ((e.source === focus || e.target === focus) && visibleIds.has(e.source) && visibleIds.has(e.target))
+          drawn.set(`${e.source}->${e.target}`, e)
+    return [...drawn.entries()].map(([id, e]) => {
+      const out = e.source === focus
+      const inc = e.target === focus
+      const crossRepo = repoOf.get(e.source) !== repoOf.get(e.target)
+      const color = out ? OUT_COLOR : inc ? IN_COLOR : IDLE_COLOR
+      return {
+        id,
+        source: e.source,
+        target: e.target,
+        animated: out || inc,
+        className: out || inc ? 'is-active' : focus ? 'is-dim' : crossRepo ? 'is-cross' : '',
+        zIndex: out || inc ? 5 : 0,
+        markerEnd: { type: MarkerType.ArrowClosed, color, width: 14, height: 14 },
+        style: { stroke: color, strokeWidth: out || inc ? 2.4 : 1.2, strokeDasharray: !out && !inc && crossRepo ? '6 4' : undefined },
+      }
+    })
+  }, [layoutLinks, graph, focus, visibleIds])
+
+  const hiddenBaseCount = useMemo(
+    () => (hideBase && !focusMode ? graph.edges.filter((e) => visibleIds.has(e.source) && visibleIds.has(e.target) && isBase(e.target)).length : 0),
+    [hideBase, focusMode, graph.edges, visibleIds],
+  )
+
+  const toggleDir = () => {
+    const next: Dir = dir === 'LR' ? 'TB' : 'LR'
+    setDir(next)
+    save(`${storageKey}:dir`, next)
+  }
+  const toggleBase = () => {
+    setHideBase(!hideBase)
+    save(`${storageKey}:hideBase`, !hideBase)
+  }
+  const resetLayout = () => {
+    save(posKey, {})
+    rebuild(false)
+  }
+
+  const focusNode = focus ? graph.nodes.find((n) => n.id === focus) : undefined
+
+  return (
+    <div ref={wrapRef} className="flow-wrap">
+    <ReactFlow
+      nodes={shownNodes}
+      edges={edges}
+      nodeTypes={nodeTypes}
+      onNodesChange={onNodesChange}
+      onNodeDragStop={persist}
+      onNodeClick={(_, n) => n.type === 'module' && onSelect(n.id)}
+      onNodeDoubleClick={(_, n) => {
+        if (n.type !== 'module') return
+        onSelect(n.id)
+        setNeighbourhood(true)
+      }}
+      onNodeMouseEnter={(_, n) => n.type === 'module' && setHover(n.id)}
+      onNodeMouseLeave={() => setHover(null)}
+      onPaneClick={() => onSelect(null)}
+      // Touchpad: two-finger swipe pans, pinch zooms. Mouse: Ctrl + wheel zooms.
+      panOnScroll
+      panOnScrollSpeed={0.8}
+      zoomOnScroll={false}
+      zoomOnPinch
+      zoomOnDoubleClick={false}
+      panOnDrag
+      selectionOnDrag={false}
+      nodesConnectable={false}
+      minZoom={MIN_ZOOM}
+      maxZoom={MAX_ZOOM}
+      fitView
+      fitViewOptions={{ padding: 0.15 }}
+      proOptions={{ hideAttribution: true }}
+    >
+      <Background gap={24} size={1} />
+      <Controls showInteractive={false} onFitView={fit} />
+      <MiniMap
+        pannable
+        zoomable
+        nodeColor={(n) => (n.type === 'repo' ? 'transparent' : (n.data as ModuleData).color)}
+        nodeStrokeColor={(n) => (n.type === 'repo' ? (n.data as RepoData).color : 'transparent')}
+        maskColor="var(--minimap-mask)"
+      />
+
+      <Panel position="top-right" className="graph-toolbar">
+        {selected && (
+          <button className={focusMode ? 'on' : ''} onClick={() => setNeighbourhood(!focusMode)} title="Показать только выбранный модуль и его связи (N, или двойной клик по узлу)">
+            ◎ {focusMode ? 'Весь проект' : 'Только связи модуля'}
+          </button>
+        )}
+        {!focusMode && (
+          <button className={hideBase ? '' : 'on'} onClick={toggleBase} title="Связи к common / config / database / lib / queues / api-client — от них зависят почти все">
+            {hideBase ? `⋯ Показать базовые связи (${hiddenBaseCount})` : '⋯ Скрыть базовые связи'}
+          </button>
+        )}
+        <button onClick={toggleDir} title="Направление раскладки">
+          {dir === 'LR' ? '→ Слева направо' : '↓ Сверху вниз'}
+        </button>
+        {!focusMode && (
+          <button onClick={resetLayout} title="Сбросить перетащенные позиции">
+            ↺ Авто-раскладка
+          </button>
+        )}
+        <button onClick={fit} title="Показать всё (F)">
+          ⤢
+        </button>
+      </Panel>
+
+      {focusNode && <RelationsCard node={focusNode} uses={rel.uses} usedBy={rel.usedBy} graph={graph} repos={repos} onSelect={onSelect} />}
+
+      <Panel position="bottom-left" className={`graph-legend ${legendOpen ? 'open' : ''}`}>
+        {legendOpen && (
+          <div className="legend-body">
+            <div>
+              <i className="lg-line" style={{ background: OUT_COLOR }} /> использует
+            </div>
+            <div>
+              <i className="lg-line" style={{ background: IN_COLOR }} /> используется в
+            </div>
+            <div>
+              <i className="lg-line dashed" /> связь между репами
+            </div>
+            <div className="muted">A → B: модуль A зависит от B</div>
+            <div className="muted">Два пальца — двигать · щипок / Ctrl+колесо — зум</div>
+            <div className="muted">Двойной клик / N — только связи · F — всё · Esc — снять выбор</div>
+          </div>
+        )}
+        <button className="legend-toggle" onClick={toggleLegend}>
+          {legendOpen ? '✕ Скрыть легенду' : '? Легенда'}
+        </button>
+      </Panel>
+    </ReactFlow>
+    </div>
+  )
+}
+
+function RelationsCard(props: {
+  node: GraphNode
+  uses: Set<string>
+  usedBy: Set<string>
+  graph: Graph
+  repos: Repo[]
+  onSelect: (id: string) => void
+}) {
+  const { node, uses, usedBy, graph, repos, onSelect } = props
+  const title = (id: string) => graph.nodes.find((n) => n.id === id)?.title ?? id
+  const list = (ids: Set<string>, color: string, empty: string) => {
+    const sorted = [...ids].sort((a, b) => Number(isBase(a)) - Number(isBase(b)) || a.localeCompare(b))
+    if (sorted.length === 0) return <div className="muted small">{empty}</div>
+    return (
+      <div className="rel-list">
+        {sorted.map((id) => (
+          <button key={id} className="rel-item" style={{ '--c': repoColor(repos, id.split('/')[0]), '--r': color } as CSSProperties} onClick={() => onSelect(id)}>
+            <span className="dot" />
+            <span className="rel-title">{title(id)}</span>
+            <span className="rel-id">{id}</span>
+          </button>
+        ))}
+      </div>
+    )
+  }
+  return (
+    // `nowheel`: two-finger scroll inside the card scrolls the lists instead of panning the graph.
+    <Panel position="top-left" className="rel-card nowheel"style={{ '--c': repoColor(repos, node.repo) } as CSSProperties}>
+      <div className="rel-head">
+        <div className="rel-name">{node.title}</div>
+        <div className="rel-id">{node.id}</div>
+        {node.summary && <div className="rel-summary">{node.summary}</div>}
+      </div>
+      <div className="rel-section" style={{ '--r': OUT_COLOR } as CSSProperties}>
+        <div className="rel-label">→ Использует · {uses.size}</div>
+        {list(uses, OUT_COLOR, 'Ни от чего не зависит')}
+      </div>
+      <div className="rel-section" style={{ '--r': IN_COLOR } as CSSProperties}>
+        <div className="rel-label">← Используется в · {usedBy.size}</div>
+        {list(usedBy, IN_COLOR, 'Никто не использует')}
+      </div>
+    </Panel>
+  )
+}

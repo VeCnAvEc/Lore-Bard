@@ -1,0 +1,438 @@
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
+import { api, formatDate, repoColor, type Entry, type Graph, type Hit, type Module, type Project, type Repo } from './api'
+import GraphView from './GraphView'
+import Markdown from './Markdown'
+
+type Tab = 'graph' | 'timeline' | 'brief'
+
+const KINDS = ['fix', 'feature', 'refactor', 'decision', 'incident', 'note']
+
+function stripH1(body: string) {
+  return body.replace(/^\s*# .*\n+/, '')
+}
+
+function useCopy() {
+  const [copied, setCopied] = useState(false)
+  const copy = useCallback(async (text: string) => {
+    await navigator.clipboard.writeText(text)
+    setCopied(true)
+    setTimeout(() => setCopied(false), 1500)
+  }, [])
+  return { copied, copy }
+}
+
+export default function App() {
+  const [project, setProject] = useState<Project | null>(null)
+  const [graph, setGraph] = useState<Graph>({ nodes: [], edges: [] })
+  const [error, setError] = useState<string | null>(null)
+  const [tab, setTab] = useState<Tab>('graph')
+  const [selected, setSelected] = useState<string | null>(null)
+  const [hidden, setHidden] = useState<Set<string>>(new Set())
+  const [version, setVersion] = useState(0)
+
+  const reload = useCallback(async () => {
+    try {
+      const [p, g] = await Promise.all([api.project(), api.graph()])
+      setProject(p)
+      setGraph(g)
+      setError(null)
+      setVersion((v) => v + 1)
+    } catch (e) {
+      setError(String(e))
+    }
+  }, [])
+
+  useEffect(() => {
+    reload()
+    window.addEventListener('focus', reload)
+    return () => window.removeEventListener('focus', reload)
+  }, [reload])
+
+  useEffect(() => {
+    if (project) document.title = `${project.name} · Lore Bard`
+  }, [project])
+
+  const toggleRepo = (name: string) =>
+    setHidden((h) => {
+      const next = new Set(h)
+      next.has(name) ? next.delete(name) : next.add(name)
+      return next
+    })
+
+  const open = (id: string) => {
+    setSelected(id)
+  }
+
+  if (error && !project) return <div className="fatal">Cannot reach the lore API: {error}</div>
+  if (!project) return <div className="fatal">Loading…</div>
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="brand">
+          <span className="logo">◆</span>
+          <div>
+            <div className="project-name">{project.name}</div>
+            {project.description && <div className="project-desc">{project.description}</div>}
+          </div>
+        </div>
+        <nav className="tabs">
+          {(['graph', 'timeline', 'brief'] as Tab[]).map((t) => (
+            <button key={t} className={tab === t ? 'active' : ''} onClick={() => setTab(t)}>
+              {t === 'graph' ? 'Graph' : t === 'timeline' ? 'Timeline' : 'Agent brief'}
+            </button>
+          ))}
+        </nav>
+        <SearchBox onOpen={(h) => (h.kind === 'module' ? open(h.id) : setTab('timeline'))} />
+        <button className="icon-btn" title="Reload" onClick={reload}>
+          ↻
+        </button>
+      </header>
+
+      <div className="layout">
+        <Sidebar project={project} graph={graph} hidden={hidden} selected={selected} onToggle={toggleRepo} onOpen={open} />
+        <main className="content">
+          {tab === 'graph' && (
+            <GraphView
+              graph={graph}
+              repos={project.repos}
+              hidden={hidden}
+              selected={selected}
+              onSelect={setSelected}
+              storageKey={`lore:${project.name}`}
+            />
+          )}
+          {tab === 'timeline' && <Timeline repos={project.repos} version={version} onOpen={open} />}
+          {tab === 'brief' && <Brief selected={selected} version={version} />}
+        </main>
+        {selected && (
+          <ModulePanel
+            key={selected}
+            id={selected}
+            graph={graph}
+            repos={project.repos}
+            version={version}
+            onOpen={open}
+            onClose={() => setSelected(null)}
+          />
+        )}
+      </div>
+    </div>
+  )
+}
+
+function Sidebar(props: {
+  project: Project
+  graph: Graph
+  hidden: Set<string>
+  selected: string | null
+  onToggle: (repo: string) => void
+  onOpen: (id: string) => void
+}) {
+  const { project, graph, hidden, selected, onToggle, onOpen } = props
+  const [filter, setFilter] = useState('')
+  const groups = useMemo(() => {
+    const names = [...project.repos.map((r) => r.name)]
+    if (graph.nodes.some((n) => !n.repo)) names.push('shared')
+    return names.map((name) => ({
+      name,
+      modules: graph.nodes.filter((n) => (n.repo ?? 'shared') === name && n.id.includes(filter.toLowerCase())),
+    }))
+  }, [project, graph, filter])
+
+  return (
+    <aside className="sidebar">
+      <div className="section-label">Repositories</div>
+      {project.repos.length === 0 && <p className="muted small">No repos linked. Run `lore repo add`.</p>}
+      {project.repos.map((r) => (
+        <label key={r.name} className="repo-row" title={r.local_path ?? 'not cloned on this machine'}>
+          <input type="checkbox" checked={!hidden.has(r.name)} onChange={() => onToggle(r.name)} />
+          <span className="dot" style={{ background: repoColor(project.repos, r.name) }} />
+          <span className="repo-name">{r.name}</span>
+          <span className="muted small">{r.stack?.join(' · ')}</span>
+          {!r.local_path && <span className="warn small" title="not cloned on this machine">○</span>}
+        </label>
+      ))}
+
+      <div className="section-label">
+        Modules <span className="muted">{graph.nodes.filter((n) => !n.missing).length}</span>
+      </div>
+      <input className="filter" placeholder="Filter modules…" value={filter} onChange={(e) => setFilter(e.target.value)} />
+      <div className="module-list">
+        {groups.map(
+          (g) =>
+            g.modules.length > 0 && (
+              <div key={g.name} className="module-group">
+                <div className="module-group-name" style={{ color: repoColor(project.repos, g.name) }}>
+                  {g.name}
+                </div>
+                {g.modules.map((n) => (
+                  <button
+                    key={n.id}
+                    className={`module-item ${n.id === selected ? 'active' : ''} ${n.missing ? 'missing' : ''}`}
+                    onClick={() => onOpen(n.id)}
+                    title={n.summary || n.id}
+                  >
+                    <span>{n.id.slice(n.id.indexOf('/') + 1) || n.id}</span>
+                    {n.entries > 0 && <span className="count">{n.entries}</span>}
+                  </button>
+                ))}
+              </div>
+            ),
+        )}
+      </div>
+    </aside>
+  )
+}
+
+function SearchBox({ onOpen }: { onOpen: (hit: Hit) => void }) {
+  const [query, setQuery] = useState('')
+  const [hits, setHits] = useState<Hit[]>([])
+  const [focused, setFocused] = useState(false)
+
+  useEffect(() => {
+    if (!query.trim()) return setHits([])
+    const t = setTimeout(() => api.search(query).then(setHits).catch(() => setHits([])), 180)
+    return () => clearTimeout(t)
+  }, [query])
+
+  return (
+    <div className="search">
+      <input
+        placeholder="Search docs and changes…"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setTimeout(() => setFocused(false), 150)}
+      />
+      {focused && query && (
+        <div className="search-results">
+          {hits.length === 0 && <div className="muted small pad">No matches</div>}
+          {hits.map((h) => (
+            <button key={`${h.kind}:${h.id}`} onMouseDown={() => onOpen(h)}>
+              <span className={`kind kind-${h.kind}`}>{h.kind}</span>
+              <span className="hit-title">{h.title}</span>
+              <span className="hit-snippet">{h.snippet}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function EntryCard({ entry, repos, onOpen, defaultOpen = false }: { entry: Entry; repos: Repo[]; onOpen: (id: string) => void; defaultOpen?: boolean }) {
+  const [expanded, setExpanded] = useState(defaultOpen)
+  return (
+    <article className={`entry ${expanded ? 'expanded' : ''}`}>
+      <header onClick={() => setExpanded(!expanded)}>
+        <span className={`kind kind-${entry.kind}`}>{entry.kind}</span>
+        <span className="entry-title">{entry.title}</span>
+        <span className="muted small">{formatDate(entry.date)}</span>
+      </header>
+      <div className="entry-meta">
+        {entry.modules?.map((m) => (
+          <button
+            key={m}
+            className="chip"
+            style={{ '--c': repoColor(repos, m.split('/')[0]) } as CSSProperties}
+            onClick={() => onOpen(m)}
+          >
+            {m}
+          </button>
+        ))}
+        {entry.agent && <span className="muted small">by {entry.agent}</span>}
+        {entry.author && <span className="muted small">· {entry.author}</span>}
+        {entry.commits?.map((c) => (
+          <code key={c} className="small">
+            {c}
+          </code>
+        ))}
+      </div>
+      {expanded && <Markdown>{stripH1(entry.body)}</Markdown>}
+    </article>
+  )
+}
+
+function Timeline({ repos, version, onOpen }: { repos: Repo[]; version: number; onOpen: (id: string) => void }) {
+  const [entries, setEntries] = useState<Entry[]>([])
+  const [kinds, setKinds] = useState<Set<string>>(new Set())
+
+  useEffect(() => {
+    api.entries().then(setEntries)
+  }, [version])
+
+  const shown = entries.filter((e) => kinds.size === 0 || kinds.has(e.kind))
+  const toggle = (k: string) =>
+    setKinds((s) => {
+      const next = new Set(s)
+      next.has(k) ? next.delete(k) : next.add(k)
+      return next
+    })
+
+  return (
+    <div className="scroll-pane">
+      <div className="pane-inner">
+        <div className="toolbar">
+          <h2>Change log</h2>
+          <div className="kind-filters">
+            {KINDS.map((k) => (
+              <button key={k} className={`kind kind-${k} ${kinds.has(k) ? 'on' : kinds.size ? 'off' : ''}`} onClick={() => toggle(k)}>
+                {k}
+              </button>
+            ))}
+          </div>
+        </div>
+        {shown.length === 0 && <p className="muted">Nothing recorded yet. Agents add entries with `lore log` or the `lore_log_change` MCP tool.</p>}
+        {shown.map((e) => (
+          <EntryCard key={e.id} entry={e} repos={repos} onOpen={onOpen} />
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function Brief({ selected, version }: { selected: string | null; version: number }) {
+  const [markdown, setMarkdown] = useState('')
+  const [raw, setRaw] = useState(false)
+  const { copied, copy } = useCopy()
+
+  useEffect(() => {
+    api.brief(selected ? [selected] : []).then((r) => setMarkdown(r.markdown))
+  }, [selected, version])
+
+  return (
+    <div className="scroll-pane">
+      <div className="pane-inner">
+        <div className="toolbar">
+          <h2>Agent brief{selected && <span className="muted"> · focus {selected}</span>}</h2>
+          <div className="row">
+            <button className="btn ghost" onClick={() => setRaw(!raw)}>
+              {raw ? 'Rendered' : 'Raw'}
+            </button>
+            <button className="btn" onClick={() => copy(markdown)}>
+              {copied ? 'Copied' : 'Copy for agent'}
+            </button>
+          </div>
+        </div>
+        <p className="muted small">
+          Paste this into any agent to onboard it, or let it fetch the same thing with <code>lore brief</code>. Select a module to focus the brief on it.
+        </p>
+        {raw ? <pre className="raw">{markdown}</pre> : <Markdown>{markdown}</Markdown>}
+      </div>
+    </div>
+  )
+}
+
+function ModulePanel(props: {
+  id: string
+  graph: Graph
+  repos: Repo[]
+  version: number
+  onOpen: (id: string) => void
+  onClose: () => void
+}) {
+  const { id, graph, repos, version, onOpen, onClose } = props
+  const [data, setData] = useState<{ module: Module; entries: Entry[] } | null>(null)
+  const [missing, setMissing] = useState(false)
+  const { copied, copy } = useCopy()
+
+  useEffect(() => {
+    api
+      .module(id)
+      .then((d) => {
+        setData(d)
+        setMissing(false)
+      })
+      .catch(() => setMissing(true))
+  }, [id, version])
+
+  const usedBy = graph.edges.filter((e) => e.target === id).map((e) => e.source)
+  const dependsOn = graph.edges.filter((e) => e.source === id).map((e) => e.target)
+  const color = repoColor(repos, id.split('/')[0])
+
+  const copyBrief = async () => copy((await api.brief([id])).markdown)
+
+  return (
+    <aside className="panel" style={{ '--c': color } as CSSProperties}>
+      <div className="panel-head">
+        <div>
+          <div className="panel-id">{id}</div>
+          <h2>{data?.module.title ?? id.split('/').pop()}</h2>
+        </div>
+        <button className="icon-btn" onClick={onClose} title="Close">
+          ✕
+        </button>
+      </div>
+
+      {missing && (
+        <div className="panel-body">
+          <p className="muted">This module is referenced as a dependency but has no doc yet.</p>
+          <pre>lore module set {id} --summary "..."</pre>
+        </div>
+      )}
+
+      {data && (
+        <div className="panel-body">
+          {data.module.summary && <p className="summary">{data.module.summary}</p>}
+          <div className="facts">
+            {data.module.paths && data.module.paths.length > 0 && (
+              <div>
+                <span className="label">Code</span>
+                {data.module.paths.map((p) => (
+                  <code key={p}>{p}</code>
+                ))}
+              </div>
+            )}
+            {dependsOn.length > 0 && (
+              <div>
+                <span className="label">Depends on</span>
+                {dependsOn.map((d) => (
+                  <button key={d} className="chip" style={{ '--c': repoColor(repos, d.split('/')[0]) } as CSSProperties} onClick={() => onOpen(d)}>
+                    {d}
+                  </button>
+                ))}
+              </div>
+            )}
+            {usedBy.length > 0 && (
+              <div>
+                <span className="label">Used by</span>
+                {usedBy.map((d) => (
+                  <button key={d} className="chip" style={{ '--c': repoColor(repos, d.split('/')[0]) } as CSSProperties} onClick={() => onOpen(d)}>
+                    {d}
+                  </button>
+                ))}
+              </div>
+            )}
+            {data.module.tags && data.module.tags.length > 0 && (
+              <div>
+                <span className="label">Tags</span>
+                {data.module.tags.map((t) => (
+                  <span key={t} className="tag">
+                    {t}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="row">
+            <button className="btn" onClick={copyBrief}>
+              {copied ? 'Copied' : 'Copy brief for agent'}
+            </button>
+            <span className="muted small">{data.module.file}</span>
+          </div>
+
+          <Markdown>{stripH1(data.module.body)}</Markdown>
+
+          <h3 className="history-title">
+            History <span className="muted">{data.entries.length}</span>
+          </h3>
+          {data.entries.length === 0 && <p className="muted small">No changes recorded for this module.</p>}
+          {data.entries.map((e) => (
+            <EntryCard key={e.id} entry={e} repos={repos} onOpen={onOpen} />
+          ))}
+        </div>
+      )}
+    </aside>
+  )
+}

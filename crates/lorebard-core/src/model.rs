@@ -1,0 +1,140 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+pub const ENTRY_KINDS: &[&str] = &["fix", "feature", "refactor", "decision", "incident", "note"];
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ModuleMeta {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+    /// Paths inside the repo that this module covers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    /// Ids of modules this one depends on (may cross repos, e.g. front/api -> back/http).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+}
+
+/// Partial update of a module: `None` fields are left untouched.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ModulePatch {
+    pub id: String,
+    pub title: Option<String>,
+    pub repo: Option<String>,
+    pub summary: Option<String>,
+    pub paths: Option<Vec<String>>,
+    pub depends_on: Option<Vec<String>>,
+    pub tags: Option<Vec<String>>,
+    pub body: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Module {
+    #[serde(flatten)]
+    pub meta: ModuleMeta,
+    pub body: String,
+    /// Path relative to the context root.
+    pub file: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EntryMeta {
+    pub id: String,
+    pub date: DateTime<Utc>,
+    pub kind: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modules: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commits: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+}
+
+/// A log entry: one fix / feature / decision with its request and reason.
+#[derive(Debug, Clone, Serialize)]
+pub struct Entry {
+    #[serde(flatten)]
+    pub meta: EntryMeta,
+    pub body: String,
+    pub file: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct NewEntry {
+    pub title: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub modules: Vec<String>,
+    /// What was asked (the user's prompt / task).
+    #[serde(default)]
+    pub request: String,
+    /// Why it happened / root cause / motivation.
+    #[serde(default)]
+    pub reason: String,
+    /// What the agent answered / decided, in short.
+    #[serde(default)]
+    pub response: String,
+    /// What was changed and where.
+    #[serde(default)]
+    pub changes: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub agent: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub commits: Vec<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// When the change happened (default: now). Used to backfill history from git.
+    #[serde(default)]
+    pub date: Option<DateTime<Utc>>,
+    /// Full markdown body; overrides request/reason/changes/notes when set.
+    #[serde(default)]
+    pub body: Option<String>,
+}
+
+impl NewEntry {
+    pub fn render_body(&self) -> String {
+        if let Some(body) = self.body.as_deref().filter(|b| !b.trim().is_empty()) {
+            return body.trim().to_string() + "\n";
+        }
+        let mut out = String::new();
+        for (heading, text) in [
+            ("Request", &self.request),
+            ("Reason", &self.reason),
+            ("Response", &self.response),
+            ("Changes", &self.changes),
+            ("Notes", &self.notes),
+        ] {
+            if !text.trim().is_empty() {
+                out.push_str(&format!("## {heading}\n\n{}\n\n", text.trim()));
+            }
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchHit {
+    pub kind: &'static str,
+    pub id: String,
+    pub title: String,
+    pub snippet: String,
+    pub score: usize,
+}
