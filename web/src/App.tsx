@@ -7,9 +7,11 @@ import ProjectSwitcher from './ProjectSwitcher'
 import { ToastProvider } from './Toasts'
 import Stats from './Stats'
 import SyncIndicator from './SyncIndicator'
+import Bard from './Bard'
+import { THEME_LABEL, useTheme } from './theme'
 
 type Tab = 'graph' | 'timeline' | 'stats' | 'brief'
-const TAB_LABELS: Record<Tab, string> = { graph: 'Graph', timeline: 'Timeline', stats: 'Статистика', brief: 'Agent brief' }
+const TAB_LABELS: Record<Tab, string> = { graph: 'Граф', timeline: 'Лента', stats: 'Статистика', brief: 'Сага для агента' }
 
 const KINDS = ['fix', 'feature', 'refactor', 'decision', 'incident', 'note']
 
@@ -32,6 +34,7 @@ export default function App() {
   const [graph, setGraph] = useState<Graph>({ nodes: [], edges: [] })
   const [error, setError] = useState<string | null>(null)
   const [tab, setTab] = useState<Tab>('graph')
+  const theme = useTheme()
   const [selected, setSelected] = useState<string | null>(null)
   const [hidden, setHidden] = useState<Set<string>>(new Set())
   const [version, setVersion] = useState(0)
@@ -80,8 +83,21 @@ export default function App() {
     if (openModule) setSelected(openModule)
   }
 
-  if (error && !project) return <div className="fatal">Cannot reach the lore API: {error}</div>
-  if (!project) return <div className="fatal">Loading…</div>
+  if (error && !project)
+    return (
+      <div className="fatal">
+        <Bard size={96} mood="think" />
+        <h2>Бард не может достучаться до API</h2>
+        <p className="muted">Запущен ли `lore serve`? {error}</p>
+      </div>
+    )
+  if (!project)
+    return (
+      <div className="fatal">
+        <Bard size={96} mood="sing" />
+        <p className="muted">Бард настраивает лютню…</p>
+      </div>
+    )
 
   return (
     <ToastProvider>
@@ -89,7 +105,9 @@ export default function App() {
     <div className="app">
       <header className="topbar">
         <div className="brand">
-          <span className="logo">◆</span>
+          <span className="logo" title="Lore Bard — хранитель саги проекта">
+            <Bard size={36} mood={tab === 'brief' ? 'sing' : 'idle'} />
+          </span>
           <div>
             <div className="project-name">{project.name}</div>
             {project.description && <div className="project-desc">{project.description}</div>}
@@ -105,7 +123,10 @@ export default function App() {
         </nav>
         <SearchBox onOpen={(h) => (h.kind === 'module' ? open(h.id) : setTab('timeline'))} />
         <SyncIndicator onPulled={reload} />
-        <button className="icon-btn" title="Reload" onClick={reload}>
+        <button className="icon-btn theme-btn" title={`Тема: ${THEME_LABEL[theme.choice]} (нажмите, чтобы сменить)`} onClick={theme.cycle}>
+          {THEME_LABEL[theme.choice].split(' ')[0]}
+        </button>
+        <button className="icon-btn" title="Обновить данные" onClick={reload}>
           ↻
         </button>
       </header>
@@ -166,8 +187,8 @@ function Sidebar(props: {
 
   return (
     <aside className="sidebar">
-      <div className="section-label">Repositories</div>
-      {project.repos.length === 0 && <p className="muted small">No repos linked. Run `lore repo add`.</p>}
+      <div className="section-label">Репозитории</div>
+      {project.repos.length === 0 && <p className="muted small">Реп пока нет — `lore repo add`.</p>}
       {project.repos.map((r) => (
         <label key={r.name} className="repo-row" title={r.local_path ?? 'not cloned on this machine'}>
           <input type="checkbox" checked={!hidden.has(r.name)} onChange={() => onToggle(r.name)} />
@@ -179,9 +200,9 @@ function Sidebar(props: {
       ))}
 
       <div className="section-label">
-        Modules <span className="muted">{graph.nodes.filter((n) => !n.missing).length}</span>
+        Модули <span className="muted">{graph.nodes.filter((n) => !n.missing).length}</span>
       </div>
-      <input className="filter" placeholder="Filter modules…" value={filter} onChange={(e) => setFilter(e.target.value)} />
+      <input className="filter" placeholder="Фильтр модулей…" value={filter} onChange={(e) => setFilter(e.target.value)} />
       <NewModuleButton />
       <div className="module-list">
         {groups.map(
@@ -224,7 +245,7 @@ function SearchBox({ onOpen }: { onOpen: (hit: Hit) => void }) {
   return (
     <div className="search">
       <input
-        placeholder="Search docs and changes…"
+        placeholder="Поиск по докам и изменениям…"
         value={query}
         onChange={(e) => setQuery(e.target.value)}
         onFocus={() => setFocused(true)}
@@ -232,7 +253,7 @@ function SearchBox({ onOpen }: { onOpen: (hit: Hit) => void }) {
       />
       {focused && query && (
         <div className="search-results">
-          {hits.length === 0 && <div className="muted small pad">No matches</div>}
+          {hits.length === 0 && <div className="muted small pad empty-hint"><Bard size={28} mood="think" /> Бард такого не припомнит</div>}
           {hits.map((h) => (
             <button key={`${h.kind}:${h.id}`} onMouseDown={() => onOpen(h)}>
               <span className={`kind kind-${h.kind}`}>{h.kind}</span>
@@ -266,7 +287,7 @@ function EntryCard({ entry, repos, onOpen, defaultOpen = false }: { entry: Entry
             {m}
           </button>
         ))}
-        {entry.agent && <span className="muted small">by {entry.agent}</span>}
+        {entry.agent && <span className="muted small">агент: {entry.agent}</span>}
         {entry.author && <span className="muted small">· {entry.author}</span>}
         <Commits entry={entry} />
         <EntryActions entry={entry} />
@@ -296,7 +317,7 @@ function Timeline({ repos, version, onOpen }: { repos: Repo[]; version: number; 
     <div className="scroll-pane">
       <div className="pane-inner">
         <div className="toolbar">
-          <h2>Change log</h2>
+          <h2>Лента изменений</h2>
           <NewEntryButton />
           <div className="kind-filters">
             {KINDS.map((k) => (
@@ -306,7 +327,7 @@ function Timeline({ repos, version, onOpen }: { repos: Repo[]; version: number; 
             ))}
           </div>
         </div>
-        {shown.length === 0 && <p className="muted">Nothing recorded yet. Agents add entries with `lore log` or the `lore_log_change` MCP tool.</p>}
+        {shown.length === 0 && <div className="empty-bard"><Bard size={88} mood="sleep" /><p className="muted">Сага пока пуста. Агенты добавляют записи через <code>lore log</code> или MCP-инструмент <code>lore_log_change</code>.</p></div>}
         {shown.map((e) => (
           <EntryCard key={e.id} entry={e} repos={repos} onOpen={onOpen} />
         ))}
@@ -328,18 +349,18 @@ function Brief({ selected, version }: { selected: string | null; version: number
     <div className="scroll-pane">
       <div className="pane-inner">
         <div className="toolbar">
-          <h2>Agent brief{selected && <span className="muted"> · focus {selected}</span>}</h2>
+          <h2 className="brief-title"><Bard size={40} mood="sing" /> Сага для агента{selected && <span className="muted"> · фокус {selected}</span>}</h2>
           <div className="row">
             <button className="btn ghost" onClick={() => setRaw(!raw)}>
-              {raw ? 'Rendered' : 'Raw'}
+              {raw ? 'Отформатировано' : 'Исходник'}
             </button>
             <button className="btn" onClick={() => copy(markdown)}>
-              {copied ? 'Copied' : 'Copy for agent'}
+              {copied ? 'Скопировано' : 'Скопировать для агента'}
             </button>
           </div>
         </div>
         <p className="muted small">
-          Paste this into any agent to onboard it, or let it fetch the same thing with <code>lore brief</code>. Select a module to focus the brief on it.
+          Вставьте это любому агенту, чтобы ввести его в курс дела, — или пусть он сам вызовет <code>lore tell --for "задача"</code>. Выберите модуль, чтобы сфокусировать сагу на нём.
         </p>
         {raw ? <pre className="raw">{markdown}</pre> : <Markdown>{markdown}</Markdown>}
       </div>
@@ -383,14 +404,14 @@ function ModulePanel(props: {
           <div className="panel-id">{id}</div>
           <h2>{data?.module.title ?? id.split('/').pop()}</h2>
         </div>
-        <button className="icon-btn" onClick={onClose} title="Close">
+        <button className="icon-btn" onClick={onClose} title="Закрыть">
           ✕
         </button>
       </div>
 
       {missing && (
         <div className="panel-body">
-          <p className="muted">This module is referenced as a dependency but has no doc yet.</p>
+          <p className="muted">На этот модуль ссылаются как на зависимость, но описания у него пока нет.</p>
           <pre>lore module set {id} --summary "..."</pre>
           <EditModuleButton id={id} create />
         </div>
@@ -402,7 +423,7 @@ function ModulePanel(props: {
           <div className="facts">
             {data.module.paths && data.module.paths.length > 0 && (
               <div>
-                <span className="label">Code</span>
+                <span className="label">Код</span>
                 {data.module.paths.map((p) => (
                   <code key={p}>{p}</code>
                 ))}
@@ -410,7 +431,7 @@ function ModulePanel(props: {
             )}
             {dependsOn.length > 0 && (
               <div>
-                <span className="label">Depends on</span>
+                <span className="label">Использует</span>
                 {dependsOn.map((d) => (
                   <button key={d} className="chip" style={{ '--c': repoColor(repos, d.split('/')[0]) } as CSSProperties} onClick={() => onOpen(d)}>
                     {d}
@@ -420,7 +441,7 @@ function ModulePanel(props: {
             )}
             {usedBy.length > 0 && (
               <div>
-                <span className="label">Used by</span>
+                <span className="label">Используется в</span>
                 {usedBy.map((d) => (
                   <button key={d} className="chip" style={{ '--c': repoColor(repos, d.split('/')[0]) } as CSSProperties} onClick={() => onOpen(d)}>
                     {d}
@@ -430,7 +451,7 @@ function ModulePanel(props: {
             )}
             {data.module.tags && data.module.tags.length > 0 && (
               <div>
-                <span className="label">Tags</span>
+                <span className="label">Теги</span>
                 {data.module.tags.map((t) => (
                   <span key={t} className="tag">
                     {t}
@@ -441,7 +462,7 @@ function ModulePanel(props: {
           </div>
           <div className="row">
             <button className="btn" onClick={copyBrief}>
-              {copied ? 'Copied' : 'Copy brief for agent'}
+              {copied ? 'Скопировано' : 'Скопировать сагу для агента'}
             </button>
             <EditModuleButton id={id} />
             <NewEntryButton modules={[id]} className="btn ghost" />
@@ -451,9 +472,9 @@ function ModulePanel(props: {
           <Markdown>{stripH1(data.module.body)}</Markdown>
 
           <h3 className="history-title">
-            History <span className="muted">{data.entries.length}</span>
+            История <span className="muted">{data.entries.length}</span>
           </h3>
-          {data.entries.length === 0 && <p className="muted small">No changes recorded for this module.</p>}
+          {data.entries.length === 0 && <p className="muted small">Изменений по этому модулю пока не записано.</p>}
           {data.entries.map((e) => (
             <EntryCard key={e.id} entry={e} repos={repos} onOpen={onOpen} />
           ))}

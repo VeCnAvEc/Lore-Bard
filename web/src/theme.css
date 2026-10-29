@@ -53,3 +53,21 @@
 @media (prefers-reduced-motion: reduce) {
   .bard * { animation: none !important; }
 }
+
+/* Bard placements */
+.logo { display: flex; align-items: center; }
+.logo .bard { transition: transform 0.2s; }
+.logo:hover .bard { transform: rotate(-6deg) scale(1.08); }
+.theme-btn { width: auto; padding: 0 9px; font-size: 14px; }
+.fatal { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; min-height: 100%; text-align: center; }
+.fatal h2 { margin: 0; }
+.empty .bard { margin-bottom: 6px; }
+.empty-bard { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 40px 0; text-align: center; }
+.empty-hint { display: flex; align-items: center; gap: 8px; }
+.brief-title { display: flex; align-items: center; gap: 10px; }
+
+/* Stale module: code changed after its doc */
+.gnode-stale {
+  position: absolute; bottom: -9px; right: 10px; font-size: 10px; font-weight: 700; letter-spacing: 0.03em;
+  padding: 1px 6px; border-radius: 5px; background: var(--warn); color: #0e1015;
+}

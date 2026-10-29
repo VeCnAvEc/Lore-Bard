@@ -19,6 +19,9 @@ export type GraphNode = {
   missing: boolean
   /** Entries per week, keyed by the week's Monday (UTC, YYYY-MM-DD). */
   weekly?: Record<string, number>
+  /** Code under the module paths changed after its doc was last updated. */
+  stale?: boolean
+  stale_commits?: number
 }
 
 export type GraphEdge = { source: string; target: string }

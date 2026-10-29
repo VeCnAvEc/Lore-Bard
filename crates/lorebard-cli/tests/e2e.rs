@@ -189,7 +189,13 @@ fn project_resolved_from_cwd() {
         let root = PathBuf::from(String::from_utf8(out.stdout).unwrap().trim());
         assert_eq!(dunce::canonicalize(root).unwrap(), dunce::canonicalize(env.path("demo-context")).unwrap());
     }
+    // A parent folder holding the linked repos of exactly one project (a monorepo root) resolves to it…
     let out = env.run_in(env.tmp.path(), &["root"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    // …an unrelated folder does not.
+    let unrelated = env.path("unrelated");
+    std::fs::create_dir_all(&unrelated).unwrap();
+    let out = env.run_in(&unrelated, &["root"]);
     assert!(!out.status.success(), "no project for an unrelated dir");
 }
 

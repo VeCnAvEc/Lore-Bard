@@ -13,7 +13,7 @@ use clap::{Args, Parser, Subcommand};
 use lorebard_core::brief::{self, BriefOptions};
 use lorebard_core::config::RepoSpec;
 use lorebard_core::focus::{self, FocusOptions};
-use lorebard_core::model::{ModulePatch, NewEntry, ENTRY_KINDS};
+use lorebard_core::model::{ModulePatch, NewEntry};
 use lorebard_core::registry::Registry;
 use lorebard_core::{frontmatter, graph, scan, Workspace};
 use std::io::Read;
@@ -590,9 +590,7 @@ fn module(project: Option<&str>, cmd: ModuleCmd) -> Result<()> {
 
 fn log(project: Option<&str>, a: LogArgs) -> Result<()> {
     let ws = context::open(project)?;
-    if !ENTRY_KINDS.contains(&a.kind.as_str()) {
-        bail!("unknown kind `{}`; expected one of: {}", a.kind, ENTRY_KINDS.join(", "));
-    }
+    // Kind is validated (case-insensitively) by `Workspace::add_entry`.
     let body = if a.stdin {
         let mut s = String::new();
         std::io::stdin().read_to_string(&mut s)?;

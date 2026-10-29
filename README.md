@@ -1,4 +1,6 @@
-# Lore Bard
+<p align="center"><img src="docs/bard.svg" width="140" alt="Lore Bard"></p>
+
+<h1 align="center">Lore Bard</h1>
 
 > Бард, который помнит сагу твоего проекта и пересказывает её каждому новому агенту.
 > CLI: `lore` (`lore tell` — то же, что `lore brief`).
@@ -88,25 +90,37 @@ Id модуля — `<repo>/<name>` (например `back/auth`, `front/pages/
 | `lore brief --files <пути>` / `lore which <путь>…` | контекст для файлов / какой модуль владеет файлом |
 | `lore search <слова>` | ранжированный поиск (BM25, ru/en стемминг, опечатки) по докам и логу |
 | `lore graph [--json]` | граф зависимостей модулей |
-| `lore serve [--port 7420] [--open]` | web UI: граф, лента, brief |
+| `lore serve [--port 7420] [--open] [--all] [--sync <мин>]` | web UI; `--all` — все проекты из реестра, `--sync` — авто-`git pull` раз в N минут (никогда не коммитит и не пушит) |
 | `lore mcp` | MCP-сервер по stdio |
 | `lore sync [-m msg]` | commit + pull --rebase + push context-репы |
 | `lore ingest [repo] [--since дата_или_sha] [--dry-run]` | новые коммиты code-реп → черновики записей (`draft,ingested`); маркер в `.lore-state/ingest.toml` (коммитится) |
 | `lore stale [--json]` | модули, чей код менялся после обновления их doc (`updated:` во frontmatter) |
 | `lore doctor [--json]` | проверка базы: битый frontmatter, неизвестные модули, висячие `depends_on`, дубли коммитов…; exit 1 при ошибках |
-| `lore install [--claude] [--codex]` | поставить интеграции для агентов |
+| `lore install [--claude] [--codex] [--hooks]` | поставить интеграции для агентов; `--hooks` — Stop-хук Claude Code |
+| `lore hook stop` | вызывается хуком: если в репе есть незаписанная работа, просит агента сделать `lore log` |
 
 Виды записей: `fix`, `feature`, `refactor`, `decision`, `incident`, `note`.
 
-### Скоро
+## Веб-интерфейс
 
-Сейчас в работе: `lore ingest` (история из git), `lore doctor` (проверка базы), git-хуки,
-task briefs и BM25-поиск, редактирование в UI и multi-project API, статистика и таймлайн, улучшенный `sync`.
+`lore serve --open` — всё в браузере, локально на `127.0.0.1`:
+
+- **Граф** модулей по репам: тачпад — два пальца двигают, щипок зумит; узлы и целые репы можно перетаскивать.
+  У выбранного модуля связи окрашены по направлению (что он использует / кто использует его), есть карточка
+  связей и режим «только связи модуля» (двойной клик или `N`). Метки: «устарел», недавние изменения.
+  **Таймлайн** внизу подсвечивает модули, менявшиеся в выбранный период, и умеет проигрывать историю по неделям.
+- **Лента** изменений с фильтром по видам; записи и модули **редактируются прямо в браузере**
+  (markdown с превью), ссылки на коммиты ведут на GitHub/GitLab.
+- **Статистика**: самые «болезненные» модули (fix + incident), активность по неделям, авторы и агенты.
+- **Сага для агента**: тот же brief, что и `lore tell`, — скопировать и вставить любому агенту.
+- Переключатель проектов (`--all`), индикатор git-синхронизации, светлая / тёмная тема.
 
 ## Интеграция с агентами
 
 **Claude Code.** `lore install --claude` кладёт skill в `~/.claude/skills/lore/SKILL.md`: агент
-сам вызывает `lore brief` в начале задачи и `lore log` после каждого изменения. MCP по желанию:
+сам вызывает `lore tell --for "<задача>"` в начале задачи и `lore log` после каждого изменения.
+`lore install --hooks` добавляет Stop-хук: если агент закончил, а работа не записана, хук вернёт его
+записать лог. MCP по желанию:
 
 ```sh
 claude mcp add lore --scope user -- lore mcp
@@ -120,16 +134,18 @@ command = "lore"
 args = ["mcp"]
 ```
 
-MCP-инструменты: `lore_brief`, `lore_list_modules`, `lore_get_module`, `lore_search`,
-`lore_recent_changes`, `lore_log_change`, `lore_upsert_module`. Имя агента в записях берётся из
+MCP-инструменты: `lore_brief` (с `task` / `files` / `budget`), `lore_which`, `lore_list_modules`,
+`lore_get_module`, `lore_search`, `lore_recent_changes`, `lore_log_change`, `lore_upsert_module`,
+`lore_doctor`, `lore_stale`. Имя агента в записях берётся из
 `--agent` или `LORE_AGENT`, автор — из `git config user.name` context-репы.
 
 ## Разработка
 
 ```
-crates/lorebard-core   модель, frontmatter, workspace, граф, сканер, brief, реестр проектов
-crates/lorebard-cli    CLI (clap), MCP-сервер, HTTP API (axum) + встроенный UI (rust-embed)
-web/                   React + Vite + React Flow
+crates/lorebard-core   модель, frontmatter, workspace, граф, сканер, brief, поиск (BM25), focus-brief,
+                       ingest, stale, health (doctor), stats, реестр проектов
+crates/lorebard-cli    CLI (clap), MCP-сервер, HTTP API (axum) + встроенный UI (rust-embed), хуки, авто-sync
+web/                   React + Vite + React Flow; маскот — web/src/Bard.tsx (inline SVG)
 ```
 
 - UI в режиме разработки: запустите `lore serve` (порт 7420) и `cd web && npm run dev` —

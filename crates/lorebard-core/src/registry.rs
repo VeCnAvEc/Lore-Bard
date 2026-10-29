@@ -59,9 +59,12 @@ impl Registry {
     }
 
     /// Finds the project whose context root or one of whose linked repos contains `cwd`.
+    /// Falls back to the project whose linked repos live *inside* `cwd` (e.g. the root of a monorepo
+    /// whose subfolders are linked), but only when exactly one project matches.
     pub fn find_by_cwd(&self, cwd: &Path) -> Option<PathBuf> {
         let cwd = dunce::canonicalize(cwd).ok()?;
         let mut best: Option<(usize, PathBuf)> = None;
+        let mut containing: Vec<PathBuf> = Vec::new();
         for p in &self.projects {
             let Ok(ws) = Workspace::open(&p.root) else { continue };
             let mut candidates = vec![ws.root.clone()];
@@ -72,8 +75,11 @@ impl Registry {
                 if cwd.starts_with(&c) && best.as_ref().is_none_or(|(d, _)| depth > *d) {
                     best = Some((depth, ws.root.clone()));
                 }
+                if c.starts_with(&cwd) && c != cwd && !containing.contains(&ws.root) {
+                    containing.push(ws.root.clone());
+                }
             }
         }
-        best.map(|(_, root)| root)
+        best.map(|(_, root)| root).or_else(|| (containing.len() == 1).then(|| containing.remove(0)))
     }
 }

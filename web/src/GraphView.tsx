@@ -17,6 +17,7 @@ import {
   type NodeProps,
 } from '@xyflow/react'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import Bard from './Bard'
 import { repoColor, type Graph, type GraphEdge, type GraphNode, type Repo } from './api'
 import { entriesWord } from './insights'
 import TimelineSlider, { type Range } from './TimelineSlider'
@@ -39,6 +40,7 @@ type Dir = 'LR' | 'TB'
 type XY = { x: number; y: number }
 
 type ModuleData = {
+  stale: number
   id: string
   title: string
   entries: number
@@ -87,6 +89,11 @@ function ModuleNode({ data }: NodeProps) {
         {d.title}
       </div>
       <div className="gnode-id">{d.missing ? `${d.id} · нет описания` : d.id}</div>
+      {d.stale > 0 && (
+        <span className="gnode-stale" title={`Код модуля менялся после обновления описания: ${d.stale} коммит(ов). Обновите doc (lore stale).`}>
+          устарел
+        </span>
+      )}
       {d.inRange !== undefined
         ? d.inRange > 0 && (
             <span className="gnode-badge" title={`${entriesWord(d.inRange)} за выбранный период (всего ${d.entries})`}>
@@ -147,6 +154,7 @@ function moduleData(n: GraphNode, repos: Repo[], dir: Dir, now: number): ModuleD
     entries: n.entries,
     missing: n.missing,
     hot: !!n.last_change && now - new Date(n.last_change).getTime() < HOT_DAYS * 86400_000,
+    stale: n.stale ? (n.stale_commits ?? 1) : 0,
     base: isBase(n.id),
     color: repoColor(repos, n.repo),
     group: `repo:${n.repo ?? 'shared'}`,
@@ -243,6 +251,7 @@ export default function GraphView(props: Props) {
   if (props.graph.nodes.length === 0) {
     return (
       <div className="empty">
+        <Bard size={110} mood="sleep" />
         <h2>Модулей пока нет</h2>
         <p>Подключите репозиторий и найдите в нём модули:</p>
         <pre>lore repo add back --path ../my-back{'\n'}lore scan</pre>
