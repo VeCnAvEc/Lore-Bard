@@ -11,7 +11,10 @@ use lorebard_core::model::{EntryPatch, ModulePatch, NewEntry};
 use serde_json::{json, Value};
 
 fn id_param(q: &std::collections::HashMap<String, String>) -> Result<String, AppError> {
-    q.get("id").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).ok_or_else(|| AppError::bad(anyhow::anyhow!("`id` is required")))
+    q.get("id")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::bad(anyhow::anyhow!("`id` is required")))
 }
 
 fn not_found(what: &str, id: &str) -> AppError {
@@ -32,10 +35,10 @@ pub async fn put_module(s: Shared, Query(q): Params, Json(mut body): Json<Value>
 /// `POST /api/entries` — body: `NewEntry`. Author defaults to the git user of the context repo.
 pub async fn post_entry(s: Shared, Query(q): Params, Json(mut new): Json<NewEntry>) -> Result<Response, AppError> {
     let ws = ws(&s, &q)?;
-    if new.agent.as_deref().map_or(true, str::is_empty) {
+    if new.agent.as_deref().is_none_or(str::is_empty) {
         new.agent = Some("web".into());
     }
-    if new.author.as_deref().map_or(true, str::is_empty) {
+    if new.author.as_deref().is_none_or(str::is_empty) {
         new.author = context::git_user(&ws.root);
     }
     let entry = ws.add_entry(new).map_err(AppError::bad)?;

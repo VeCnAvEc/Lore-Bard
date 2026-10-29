@@ -7,7 +7,12 @@ fn update_and_delete_entry_keep_id_date_and_file() {
     let _ = std::fs::remove_dir_all(&dir);
     let ws = Workspace::init(&dir, "t", "").unwrap();
     let e = ws
-        .add_entry(NewEntry { title: "First".into(), kind: "fix".into(), request: "do it".into(), ..Default::default() })
+        .add_entry(NewEntry {
+            title: "First".into(),
+            kind: "fix".into(),
+            request: "do it".into(),
+            ..Default::default()
+        })
         .unwrap();
 
     let patch = EntryPatch {

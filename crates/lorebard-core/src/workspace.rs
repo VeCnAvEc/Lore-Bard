@@ -428,7 +428,8 @@ impl Workspace {
             meta.kind = normalize_kind(&v)?;
         }
         if let Some(v) = patch.modules {
-            meta.modules = v.iter().filter(|m| !m.trim().is_empty()).map(|m| normalize_module_id(m)).collect::<Result<_>>()?;
+            meta.modules =
+                v.iter().filter(|m| !m.trim().is_empty()).map(|m| normalize_module_id(m)).collect::<Result<_>>()?;
         }
         if let Some(v) = patch.tags {
             meta.tags = v.into_iter().filter(|t| !t.trim().is_empty()).collect();

@@ -225,7 +225,10 @@ pub async fn run(projects: Vec<ServedProject>, port: u16, open_browser: bool) ->
         .with_state(Arc::new(AppState { projects }));
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let url = format!("http://127.0.0.1:{port}");
-    println!("lore: serving {} at {url}  (Ctrl+C to stop)", names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", "));
+    println!(
+        "lore: serving {} at {url}  (Ctrl+C to stop)",
+        names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")
+    );
     if open_browser {
         open_url(&url);
     }
