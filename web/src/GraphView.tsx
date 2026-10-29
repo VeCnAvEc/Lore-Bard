@@ -30,6 +30,8 @@ const GROUP_HEADER = 26
 const HOT_DAYS = 7
 /** Below this zoom hovering a node does nothing (nodes are too small to aim at). */
 const HOVER_MIN_ZOOM = 0.6
+const HOVER_LEAVE_MS = 400
+const HOVER_SWITCH_MS = 150
 
 const OUT_COLOR = '#38bdf8' // focus → dependency ("uses")
 const IN_COLOR = '#f5a524' // dependent → focus ("used by")
@@ -281,24 +283,34 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey }: Props) {
   }
   const [nodes, setNodes] = useState<Node[]>([])
   const [hover, setHover] = useState<string | null>(null)
-  // Entering a node applies at once; leaving waits a moment, so moving between neighbouring nodes
-  // doesn't flash the whole graph back to its idle state.
+  // Entering the first node applies at once; leaving waits long enough to carry the pointer over to
+  // the relations card, and switching to another node needs a short rest on it, so brushing past
+  // nodes on the way to the card doesn't replace it.
   const leaveTimer = useRef<number | undefined>(undefined)
+  const enterTimer = useRef<number | undefined>(undefined)
+  const hoverRef = useRef<string | null>(null)
+  hoverRef.current = hover
   // Zoomed far out the nodes are tiny and the pointer brushes over many of them: hover does
   // nothing there (clicks still select), otherwise the whole graph keeps flickering.
   const zoomedOut = useStore((s) => s.transform[2] < HOVER_MIN_ZOOM)
+  const holdHover = useCallback(() => {
+    window.clearTimeout(leaveTimer.current)
+    window.clearTimeout(enterTimer.current)
+  }, [])
   const hoverTo = useCallback(
     (id: string | null) => {
-      window.clearTimeout(leaveTimer.current)
-      if (id && !zoomedOut) setHover(id)
-      else leaveTimer.current = window.setTimeout(() => setHover(null), 80)
+      holdHover()
+      if (id && !zoomedOut) {
+        if (hoverRef.current === null) setHover(id)
+        else enterTimer.current = window.setTimeout(() => setHover(id), HOVER_SWITCH_MS)
+      } else leaveTimer.current = window.setTimeout(() => setHover(null), HOVER_LEAVE_MS)
     },
-    [zoomedOut],
+    [zoomedOut, holdHover],
   )
   useEffect(() => {
     if (zoomedOut) setHover(null)
   }, [zoomedOut])
-  useEffect(() => () => window.clearTimeout(leaveTimer.current), [])
+  useEffect(() => holdHover, [holdHover])
   const [range, setRange] = useState<Range | null>(null)
   const weeks = useMemo(() => graph.weeks ?? [], [graph.weeks])
 
@@ -589,7 +601,7 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey }: Props) {
         </button>
       </Panel>
 
-      {focusNode && <RelationsCard node={focusNode} uses={rel.uses} usedBy={rel.usedBy} graph={graph} repos={repos} onSelect={onSelect} />}
+      {focusNode && <RelationsCard node={focusNode} uses={rel.uses} usedBy={rel.usedBy} graph={graph} repos={repos} onSelect={onSelect} onPointerHold={holdHover} onPointerRelease={() => hoverTo(null)} />}
 
       <Panel position="bottom-left" className={`graph-legend ${legendOpen ? 'open' : ''}`}>
         {legendOpen && (
@@ -626,8 +638,10 @@ function RelationsCard(props: {
   graph: Graph
   repos: Repo[]
   onSelect: (id: string) => void
+  onPointerHold: () => void
+  onPointerRelease: () => void
 }) {
-  const { node, uses, usedBy, graph, repos, onSelect } = props
+  const { node, uses, usedBy, graph, repos, onSelect, onPointerHold, onPointerRelease } = props
   const title = (id: string) => graph.nodes.find((n) => n.id === id)?.title ?? id
   const list = (ids: Set<string>, color: string, empty: string) => {
     const sorted = [...ids].sort((a, b) => Number(isBase(a)) - Number(isBase(b)) || a.localeCompare(b))
@@ -646,7 +660,12 @@ function RelationsCard(props: {
   }
   return (
     // `nowheel`: two-finger scroll inside the card scrolls the lists instead of panning the graph.
-    <Panel position="top-left" className="rel-card nowheel"style={{ '--c': repoColor(repos, node.repo) } as CSSProperties}>
+    <Panel position="top-left" className="rel-card nowheel"
+      style={{ '--c': repoColor(repos, node.repo) } as CSSProperties}
+      // The pointer resting on the card keeps the hovered module's card open.
+      onMouseEnter={onPointerHold}
+      onMouseLeave={onPointerRelease}
+    >
       <div className="rel-head">
         <div className="rel-name">{node.title}</div>
         <div className="rel-id">{node.id}</div>
