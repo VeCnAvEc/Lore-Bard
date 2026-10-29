@@ -1,0 +1,55 @@
+/* Manual theme choice (data-theme on <html>) overrides prefers-color-scheme from styles.css. */
+:root[data-theme='dark'] {
+  --bg: #0e1015;
+  --bg-2: #14171e;
+  --bg-3: #1b1f28;
+  --line: #262b36;
+  --text: #e6e8ee;
+  --muted: #8b90a0;
+  --minimap-mask: rgba(14, 16, 21, 0.7);
+  --shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+  color-scheme: dark;
+}
+
+:root[data-theme='light'] {
+  --bg: #f6f7f9;
+  --bg-2: #ffffff;
+  --bg-3: #eef0f4;
+  --line: #dfe2e8;
+  --text: #1b1e26;
+  --muted: #6b7080;
+  --minimap-mask: rgba(246, 247, 249, 0.7);
+  --shadow: 0 8px 30px rgba(20, 24, 40, 0.12);
+  color-scheme: light;
+}
+
+/* Bard mascot palette */
+:root {
+  --bard-skin: #f6d2b4;
+  --bard-cheek: #f2a7a0;
+  --bard-ink: #2a2233;
+  --bard-hat: #7c5cff;
+  --bard-hat-2: #5b3fd6;
+  --bard-feather: #3ecf8e;
+  --bard-feather-2: #1f9e67;
+  --bard-cloak: #2f6fd6;
+  --bard-cloak-2: #f5a524;
+  --bard-wood: #c98a4b;
+  --bard-wood-2: #8a5a2b;
+  --bard-string: #f6e7c8;
+}
+
+.bard { display: block; flex-shrink: 0; overflow: visible; }
+.bard .bard-feather { transform-origin: 66px 29px; animation: bard-feather 3.2s ease-in-out infinite; }
+.bard-sing .bard-lute { transform-origin: 62px 82px; animation: bard-strum 0.6s ease-in-out infinite alternate; }
+.bard-sing .bard-notes { animation: bard-notes 1.8s ease-in-out infinite; }
+.bard-sleep .bard-zzz { animation: bard-notes 2.4s ease-in-out infinite; }
+.bard:hover .bard-feather { animation-duration: 0.8s; }
+
+@keyframes bard-feather { 0%, 100% { transform: rotate(0deg); } 50% { transform: rotate(-8deg); } }
+@keyframes bard-strum { from { transform: rotate(-3deg); } to { transform: rotate(3deg); } }
+@keyframes bard-notes { 0% { transform: translateY(2px); opacity: 0.2; } 50% { opacity: 1; } 100% { transform: translateY(-6px); opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .bard * { animation: none !important; }
+}
