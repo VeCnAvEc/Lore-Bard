@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Lore Bard">
+  <path d="M26 96q2 -26 24 -30q22 4 24 30z" fill="#2f6fd6"/>
+  <path d="M50 66l-7 30h14z" fill="#f5a524"/>
+  <rect x="66" y="50" width="5" height="28" rx="2" transform="rotate(38 68 64)" fill="#8a5a2b"/>
+  <ellipse cx="62" cy="82" rx="12" ry="10" transform="rotate(38 62 82)" fill="#c98a4b"/>
+  <circle cx="62" cy="82" r="3.2" fill="#8a5a2b"/>
+  <path d="M56 88l20 -22M58 90l20 -22" stroke="#f6e7c8" stroke-width="0.8"/>
+  <circle cx="50" cy="50" r="19" fill="#f6d2b4"/>
+  <circle cx="39" cy="54" r="3.2" fill="#f2a7a0"/>
+  <circle cx="61" cy="54" r="3.2" fill="#f2a7a0"/>
+  <g stroke="#2a2233" stroke-width="2.2" stroke-linecap="round" fill="none">
+    <path d="M40 48q3 -3 6 0"/>
+    <path d="M54 48q3 -3 6 0"/>
+  </g>
+  <ellipse cx="50" cy="57" rx="3.6" ry="4.2" fill="#2a2233"/>
+  <path d="M27 40q4 -20 26 -21q18 0 22 15q-24 -4 -48 6z" fill="#7c5cff"/>
+  <path d="M26 41q24 -9 50 -6" stroke="#5b3fd6" stroke-width="3.5" stroke-linecap="round" fill="none"/>
+  <path d="M66 27q14 -16 26 -18q-6 12 -24 22z" fill="#3ecf8e"/>
+  <path d="M68 29q10 -10 22 -18" stroke="#1f9e67" stroke-width="1.2" fill="none"/>
+  <g fill="#7c8cff">
+    <path d="M14 30v-12l8 -2v12" stroke="#7c8cff" stroke-width="1.6" fill="none"/>
+    <circle cx="12.5" cy="30" r="2.4"/>
+    <circle cx="20.5" cy="28" r="2.4"/>
+    <path d="M8 52v-9" stroke="#7c8cff" stroke-width="1.6"/>
+    <circle cx="6.5" cy="52" r="2.2"/>
+  </g>
+</svg>

@@ -115,7 +115,7 @@ code, pre { font-family: 'JetBrains Mono', ui-monospace, 'Cascadia Code', Consol
   animation: node-in 0.35s ease-out backwards;
   transition: opacity 0.2s, transform 0.2s, box-shadow 0.2s, border-color 0.2s;
 }
-.gnode:hover { transform: translateY(-2px); border-color: var(--c); box-shadow: var(--shadow); }
+.gnode:hover { border-color: var(--c); box-shadow: var(--shadow); }
 .gnode.missing { border-style: dashed; background: transparent; }
 .gnode.base { background: color-mix(in srgb, var(--bg-2) 70%, var(--bg-3)); }
 .gnode-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 6px; }
@@ -305,3 +305,5 @@ code, pre { font-family: 'JetBrains Mono', ui-monospace, 'Cascadia Code', Consol
   .project-desc { display: none; }
 }
 .flow-wrap { position: absolute; inset: 0; }
+/* Edges are decoration only: they must never take the pointer from the nodes underneath. */
+.react-flow__edge, .react-flow__edge-path { pointer-events: none !important; }

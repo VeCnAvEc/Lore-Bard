@@ -278,6 +278,15 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey }: Props) {
   }
   const [nodes, setNodes] = useState<Node[]>([])
   const [hover, setHover] = useState<string | null>(null)
+  // Entering a node applies at once; leaving waits a moment, so moving between neighbouring nodes
+  // doesn't flash the whole graph back to its idle state.
+  const leaveTimer = useRef<number | undefined>(undefined)
+  const hoverTo = useCallback((id: string | null) => {
+    window.clearTimeout(leaveTimer.current)
+    if (id) setHover(id)
+    else leaveTimer.current = window.setTimeout(() => setHover(null), 80)
+  }, [])
+  useEffect(() => () => window.clearTimeout(leaveTimer.current), [])
   const [range, setRange] = useState<Range | null>(null)
   const weeks = useMemo(() => graph.weeks ?? [], [graph.weeks])
 
@@ -471,7 +480,10 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey }: Props) {
         target: e.target,
         animated: out || inc,
         className: out || inc ? 'is-active' : focus ? 'is-dim' : crossRepo ? 'is-cross' : '',
-        zIndex: out || inc ? 5 : 0,
+        // Never lift edges above nodes and give them no hit area: an edge crossing the hovered node
+        // would otherwise steal the pointer, fire mouseleave and make the highlight flicker on/off.
+        interactionWidth: 0,
+        focusable: false,
         markerEnd: { type: MarkerType.ArrowClosed, color, width: 14, height: 14 },
         style: { stroke: color, strokeWidth: out || inc ? 2.4 : 1.2, strokeDasharray: !out && !inc && crossRepo ? '6 4' : undefined },
       }
@@ -513,8 +525,8 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey }: Props) {
         onSelect(n.id)
         setNeighbourhood(true)
       }}
-      onNodeMouseEnter={(_, n) => n.type === 'module' && setHover(n.id)}
-      onNodeMouseLeave={() => setHover(null)}
+      onNodeMouseEnter={(_, n) => n.type === 'module' && hoverTo(n.id)}
+      onNodeMouseLeave={() => hoverTo(null)}
       onPaneClick={() => onSelect(null)}
       // Touchpad: two-finger swipe pans, pinch zooms. Mouse: Ctrl + wheel zooms.
       panOnScroll
