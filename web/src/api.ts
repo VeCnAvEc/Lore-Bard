@@ -50,15 +50,64 @@ export type Entry = {
 
 export type Hit = { kind: 'module' | 'entry'; id: string; title: string; snippet: string; score: number }
 
-async function get<T>(path: string): Promise<T> {
-  const res = await fetch(path)
-  if (!res.ok) throw new Error(await res.text())
-  return res.json()
+export const ENTRY_KINDS = ['fix', 'feature', 'refactor', 'decision', 'incident', 'note']
+
+export type ProjectSummary = { name: string; description?: string; root: string; modules?: number; entries?: number; error?: string }
+
+export type ModulePatch = Partial<Pick<Module, 'title' | 'repo' | 'summary' | 'paths' | 'depends_on' | 'tags' | 'body'>>
+
+export type NewEntry = {
+  title: string
+  kind: string
+  modules: string[]
+  tags: string[]
+  commits: string[]
+  date?: string
+  request?: string
+  reason?: string
+  response?: string
+  changes?: string
+  notes?: string
+  body?: string
+}
+
+export type EntryPatch = Partial<Pick<NewEntry, 'title' | 'kind' | 'modules' | 'tags' | 'commits' | 'body'>>
+
+/** Project every request is scoped to (`?project=`); null = the server's default. */
+let currentProject: string | null = null
+export const getProject = () => currentProject
+export const setProject = (name: string | null) => {
+  currentProject = name
 }
 
 const q = encodeURIComponent
 
+function scoped(path: string): string {
+  return currentProject ? `${path}${path.includes('?') ? '&' : '?'}project=${q(currentProject)}` : path
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(scoped(path), init)
+  if (!res.ok) throw new Error((await res.text()) || `${res.status} ${res.statusText}`)
+  return res.json()
+}
+
+const get = <T,>(path: string) => request<T>(path)
+
+/** Mutating call; the server requires `X-Lore-Write: 1`. */
+const send = <T,>(method: string, path: string, body?: unknown) =>
+  request<T>(path, {
+    method,
+    headers: { 'Content-Type': 'application/json', 'X-Lore-Write': '1' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+
 export const api = {
+  projects: () => get<ProjectSummary[]>('/api/projects'),
+  saveModule: (id: string, patch: ModulePatch) => send<Module>('PUT', `/api/module?id=${q(id)}`, patch),
+  createEntry: (entry: NewEntry) => send<Entry>('POST', '/api/entries', entry),
+  updateEntry: (id: string, patch: EntryPatch) => send<Entry>('PUT', `/api/entry?id=${q(id)}`, patch),
+  deleteEntry: (id: string) => send<{ deleted: string }>('DELETE', `/api/entry?id=${q(id)}`),
   project: () => get<Project>('/api/project'),
   graph: () => get<Graph>('/api/graph'),
   module: (id: string) => get<{ module: Module; entries: Entry[] }>(`/api/module?id=${q(id)}`),

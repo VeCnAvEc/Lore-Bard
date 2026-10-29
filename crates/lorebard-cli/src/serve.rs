@@ -1,13 +1,17 @@
 //! HTTP API + embedded web UI. The workspace is re-read on every request,
-//! so edits made by agents show up on refresh.
+//! so edits made by agents show up on refresh. One server may serve several
+//! projects; every endpoint takes an optional `?project=<name>`.
 
-use anyhow::Result;
-use axum::extract::{Query, State};
-use axum::http::{header, StatusCode, Uri};
+use crate::api_write;
+use anyhow::{bail, Result};
+use axum::extract::{Query, Request, State};
+use axum::http::{header, Method, StatusCode, Uri};
+use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use lorebard_core::brief::{self, BriefOptions};
+use lorebard_core::registry::Registry;
 use lorebard_core::{graph, Workspace};
 use rust_embed::RustEmbed;
 use serde_json::{json, Value};
@@ -23,35 +27,78 @@ const NO_UI: &str = "<!doctype html><title>lore</title><body style=\"font-family
 <h1>lore API is running</h1><p>The web UI is not built into this binary. Run <code>npm install &amp;&amp; npm run build</code> \
 in <code>web/</code> and rebuild, or use <code>npm run dev</code>.</p><p>API: <a href=\"/api/graph\">/api/graph</a></p>";
 
-struct AppState {
-    root: PathBuf,
+/// Header that every mutating request must carry (`X-Lore-Write: 1`), so other
+/// pages open in the browser cannot post to the local server with a plain form.
+pub const WRITE_HEADER: &str = "x-lore-write";
+
+pub struct ServedProject {
+    pub name: String,
+    pub root: PathBuf,
 }
 
-type Shared = State<Arc<AppState>>;
-type Params = Query<HashMap<String, String>>;
+pub struct AppState {
+    /// The first one is the default.
+    pub projects: Vec<ServedProject>,
+}
 
-struct AppError(anyhow::Error);
+pub type Shared = State<Arc<AppState>>;
+pub type Params = Query<HashMap<String, String>>;
+
+pub struct AppError(pub StatusCode, pub anyhow::Error);
+
+impl AppError {
+    pub fn bad(e: impl Into<anyhow::Error>) -> Self {
+        Self(StatusCode::BAD_REQUEST, e.into())
+    }
+}
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
-        (StatusCode::INTERNAL_SERVER_ERROR, format!("{:#}", self.0)).into_response()
+        (self.0, format!("{:#}", self.1)).into_response()
     }
 }
 
 impl<E: Into<anyhow::Error>> From<E> for AppError {
     fn from(e: E) -> Self {
-        Self(e.into())
+        Self(StatusCode::INTERNAL_SERVER_ERROR, e.into())
     }
 }
 
-type ApiResult = Result<Json<Value>, AppError>;
+pub type ApiResult = Result<Json<Value>, AppError>;
 
-fn ws(s: &AppState) -> Result<Workspace> {
-    Workspace::open(&s.root)
+/// Opens the project named by `?project=` (default: the first served one).
+pub fn ws(s: &AppState, q: &HashMap<String, String>) -> Result<Workspace, AppError> {
+    let p = match q.get("project").filter(|p| !p.is_empty()) {
+        Some(name) => s
+            .projects
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(name))
+            .ok_or_else(|| AppError(StatusCode::NOT_FOUND, anyhow::anyhow!("unknown project `{name}`")))?,
+        None => &s.projects[0],
+    };
+    Ok(Workspace::open(&p.root)?)
 }
 
-async fn project(State(s): Shared) -> ApiResult {
-    let ws = ws(&s)?;
+async fn list_projects(State(s): Shared) -> ApiResult {
+    let list: Vec<Value> = s
+        .projects
+        .iter()
+        .map(|p| match Workspace::open(&p.root) {
+            Ok(ws) => json!({
+                "name": p.name,
+                "description": ws.manifest.project.description,
+                "root": ws.root,
+                "modules": ws.modules().map(|m| m.len()).unwrap_or(0),
+                "entries": ws.entries().map(|e| e.len()).unwrap_or(0),
+            }),
+            Err(e) => json!({ "name": p.name, "root": p.root, "error": format!("{e:#}") }),
+        })
+        .collect();
+    Ok(Json(json!(list)))
+}
+
+async fn project(State(s): Shared, Query(q): Params) -> ApiResult {
+    let ws = ws(&s, &q)?;
     let repos: Vec<Value> = ws
         .manifest
         .repos
@@ -70,12 +117,12 @@ async fn project(State(s): Shared) -> ApiResult {
     })))
 }
 
-async fn graph(State(s): Shared) -> ApiResult {
-    Ok(Json(serde_json::to_value(graph::build(&ws(&s)?)?)?))
+async fn graph(State(s): Shared, Query(q): Params) -> ApiResult {
+    Ok(Json(serde_json::to_value(graph::build(&ws(&s, &q)?)?)?))
 }
 
 async fn module(State(s): Shared, Query(q): Params) -> Result<Response, AppError> {
-    let ws = ws(&s)?;
+    let ws = ws(&s, &q)?;
     let id = q.get("id").map(String::as_str).unwrap_or_default();
     match ws.module(id)? {
         Some(m) => {
@@ -87,7 +134,7 @@ async fn module(State(s): Shared, Query(q): Params) -> Result<Response, AppError
 }
 
 async fn entries(State(s): Shared, Query(q): Params) -> ApiResult {
-    let ws = ws(&s)?;
+    let ws = ws(&s, &q)?;
     let mut list = match q.get("module").filter(|m| !m.is_empty()) {
         Some(m) => ws.entries_for(m)?,
         None => ws.entries()?,
@@ -99,7 +146,7 @@ async fn entries(State(s): Shared, Query(q): Params) -> ApiResult {
 }
 
 async fn search(State(s): Shared, Query(q): Params) -> ApiResult {
-    let hits = ws(&s)?.search(q.get("q").map(String::as_str).unwrap_or_default(), 50)?;
+    let hits = ws(&s, &q)?.search(q.get("q").map(String::as_str).unwrap_or_default(), 50)?;
     Ok(Json(serde_json::to_value(hits)?))
 }
 
@@ -108,8 +155,17 @@ async fn brief_md(State(s): Shared, Query(q): Params) -> ApiResult {
         .get("module")
         .map(|m| m.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect())
         .unwrap_or_default();
-    let text = brief::render(&ws(&s)?, &BriefOptions { focus, ..Default::default() })?;
+    let text = brief::render(&ws(&s, &q)?, &BriefOptions { focus, ..Default::default() })?;
     Ok(Json(json!({ "markdown": text })))
+}
+
+/// Rejects mutating requests without the write header.
+async fn write_guard(req: Request, next: Next) -> Response {
+    let safe = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+    if !safe && req.headers().get(WRITE_HEADER).and_then(|v| v.to_str().ok()) != Some("1") {
+        return (StatusCode::FORBIDDEN, "missing `X-Lore-Write: 1` header").into_response();
+    }
+    next.run(req).await
 }
 
 async fn static_files(uri: Uri) -> Response {
@@ -125,20 +181,51 @@ async fn static_files(uri: Uri) -> Response {
     }
 }
 
-pub async fn run(root: PathBuf, port: u16, open_browser: bool) -> Result<()> {
-    let name = Workspace::open(&root)?.manifest.project.name;
+/// Projects to serve: every registered one with `--all`, otherwise the resolved
+/// project — or, when none resolves, all registered projects.
+pub fn projects_to_serve(project: Option<&str>, all: bool) -> Result<Vec<ServedProject>> {
+    let registered = || -> Result<Vec<ServedProject>> {
+        let list: Vec<ServedProject> = Registry::load()?
+            .projects
+            .into_iter()
+            .filter(|p| Workspace::open(&p.root).is_ok())
+            .map(|p| ServedProject { name: p.name, root: p.root })
+            .collect();
+        if list.is_empty() {
+            bail!("no registered projects — run `lore init` or `lore clone` first");
+        }
+        Ok(list)
+    };
+    if all {
+        return registered();
+    }
+    match crate::context::resolve_root(project) {
+        Ok(root) => {
+            let ws = Workspace::open(&root)?;
+            Ok(vec![ServedProject { name: ws.manifest.project.name, root: ws.root }])
+        }
+        Err(e) if project.is_none() => registered().map_err(|_| e),
+        Err(e) => Err(e),
+    }
+}
+
+pub async fn run(projects: Vec<ServedProject>, port: u16, open_browser: bool) -> Result<()> {
+    let names: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();
     let app = Router::new()
+        .route("/api/projects", get(list_projects))
         .route("/api/project", get(project))
         .route("/api/graph", get(graph))
-        .route("/api/module", get(module))
-        .route("/api/entries", get(entries))
+        .route("/api/module", get(module).put(api_write::put_module))
+        .route("/api/entries", get(entries).post(api_write::post_entry))
+        .route("/api/entry", get(api_write::get_entry).put(api_write::put_entry).delete(api_write::delete_entry))
         .route("/api/search", get(search))
         .route("/api/brief", get(brief_md))
+        .layer(middleware::from_fn(write_guard))
         .fallback(static_files)
-        .with_state(Arc::new(AppState { root }));
+        .with_state(Arc::new(AppState { projects }));
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let url = format!("http://127.0.0.1:{port}");
-    println!("lore: serving `{name}` at {url}  (Ctrl+C to stop)");
+    println!("lore: serving {} at {url}  (Ctrl+C to stop)", names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", "));
     if open_browser {
         open_url(&url);
     }

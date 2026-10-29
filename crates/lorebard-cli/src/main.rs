@@ -1,3 +1,4 @@
+mod api_write;
 mod context;
 mod git;
 mod install;
@@ -98,6 +99,9 @@ enum Cmd {
         /// Open the browser
         #[arg(long)]
         open: bool,
+        /// Serve every project from the registry (also the fallback when no project resolves)
+        #[arg(long)]
+        all: bool,
     },
     /// Run the MCP server on stdio (for Claude Code, Codex, ...)
     Mcp,
@@ -303,9 +307,9 @@ fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Serve { port, open } => {
-            let root = context::resolve_root(project)?;
-            tokio::runtime::Runtime::new()?.block_on(serve::run(root, port, open))
+        Cmd::Serve { port, open, all } => {
+            let projects = serve::projects_to_serve(project, all)?;
+            tokio::runtime::Runtime::new()?.block_on(serve::run(projects, port, open))
         }
         Cmd::Mcp => mcp::run(cli.project),
         Cmd::Sync { message } => {
