@@ -61,6 +61,7 @@ fn render_parse_roundtrip() {
         paths: vec!["src/auth".into()],
         depends_on: vec!["back/db".into()],
         tags: vec!["security".into()],
+        ..Default::default()
     };
     let body = "# Auth\n\ntext\n\n---\n\nafter rule\n";
     let text = render(&meta, &format!("\n\n{body}")).unwrap();

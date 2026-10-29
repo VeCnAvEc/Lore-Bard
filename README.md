@@ -91,6 +91,9 @@ Id модуля — `<repo>/<name>` (например `back/auth`, `front/pages/
 | `lore serve [--port 7420] [--open]` | web UI: граф, лента, brief |
 | `lore mcp` | MCP-сервер по stdio |
 | `lore sync [-m msg]` | commit + pull --rebase + push context-репы |
+| `lore ingest [repo] [--since дата_или_sha] [--dry-run]` | новые коммиты code-реп → черновики записей (`draft,ingested`); маркер в `.lore-state/ingest.toml` (коммитится) |
+| `lore stale [--json]` | модули, чей код менялся после обновления их doc (`updated:` во frontmatter) |
+| `lore doctor [--json]` | проверка базы: битый frontmatter, неизвестные модули, висячие `depends_on`, дубли коммитов…; exit 1 при ошибках |
 | `lore install [--claude] [--codex]` | поставить интеграции для агентов |
 
 Виды записей: `fix`, `feature`, `refactor`, `decision`, `incident`, `note`.

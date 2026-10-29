@@ -21,6 +21,20 @@ pub struct ModuleMeta {
     pub depends_on: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// When the doc was last updated (set by `upsert_module`; `2026-10-29` or RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_date")]
+    pub updated: Option<DateTime<Utc>>,
+}
+
+/// Accepts RFC 3339 or a bare `YYYY-MM-DD` date; unparsable values are ignored.
+fn lenient_date<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<DateTime<Utc>>, D::Error> {
+    let s: Option<String> = Option::deserialize(d)?;
+    Ok(s.and_then(|s| {
+        let s = s.trim();
+        DateTime::parse_from_rfc3339(s).map(|d| d.with_timezone(&Utc)).ok().or_else(|| {
+            chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok().map(|d| d.and_hms_opt(0, 0, 0).unwrap().and_utc())
+        })
+    }))
 }
 
 /// Partial update of a module: `None` fields are left untouched.

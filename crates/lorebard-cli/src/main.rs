@@ -2,7 +2,9 @@ mod api_write;
 mod autosync;
 mod context;
 mod git;
+mod hook;
 mod install;
+mod maint;
 mod mcp;
 mod serve;
 
@@ -129,13 +131,53 @@ enum Cmd {
         #[arg(short, long)]
         message: Option<String>,
     },
-    /// Install agent integrations (Claude Code skill, Codex AGENTS.md)
+    /// Install agent integrations (Claude Code skill, Codex AGENTS.md, Claude Code Stop hook)
     Install {
         #[arg(long)]
         claude: bool,
         #[arg(long)]
         codex: bool,
+        /// Add the `lore hook stop` Stop hook to Claude Code settings.json
+        #[arg(long)]
+        hooks: bool,
+        /// Claude Code config dir (default: ~/.claude)
+        #[arg(long, env = "LORE_CLAUDE_DIR")]
+        claude_dir: Option<PathBuf>,
     },
+    /// Import new commits of linked repos as draft log entries
+    Ingest {
+        /// Only this repo (default: all repos linked on this machine)
+        repo: Option<String>,
+        /// Start after this date (YYYY-MM-DD) or commit instead of the saved marker
+        #[arg(long)]
+        since: Option<String>,
+        /// Max commits to look at (first run default: 20)
+        #[arg(short = 'n', long)]
+        limit: Option<usize>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// List modules whose code changed after their doc was updated
+    Stale {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check the knowledge base for problems (exit code 1 on errors)
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Claude Code hook handlers (read the hook JSON from stdin)
+    Hook {
+        #[command(subcommand)]
+        cmd: HookCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum HookCmd {
+    /// Stop hook: ask the agent to log unrecorded changes before finishing
+    Stop,
 }
 
 #[derive(Subcommand)]
@@ -360,10 +402,26 @@ fn run(cli: Cli) -> Result<()> {
                 message.unwrap_or_else(|| format!("lore: sync {}", chrono::Local::now().format("%Y-%m-%d %H:%M")));
             git::sync(&ws.root, &msg)
         }
-        Cmd::Install { claude, codex } => {
-            let both = !claude && !codex;
+        Cmd::Ingest { repo, since, limit, dry_run } => maint::ingest(project, repo, since, limit, dry_run),
+        Cmd::Stale { json } => maint::stale_cmd(project, json),
+        Cmd::Doctor { json } => maint::doctor(project, json),
+        Cmd::Hook { cmd: HookCmd::Stop } => {
+            hook::stop(project);
+            Ok(())
+        }
+        Cmd::Install { claude, codex, hooks, claude_dir } => {
+            let both = !claude && !codex && !hooks;
+            let claude_dir = install::claude_dir(claude_dir.as_deref())?;
+            if hooks {
+                let (path, changed) = install::hooks(&claude_dir)?;
+                println!(
+                    "Claude Code Stop hook → {} ({})",
+                    path.display(),
+                    if changed { "added" } else { "already present" }
+                );
+            }
             if claude || both {
-                println!("Claude Code skill → {}", install::claude()?.display());
+                println!("Claude Code skill → {}", install::claude(&claude_dir)?.display());
                 println!("  MCP (optional): claude mcp add lore --scope user -- lore mcp");
             }
             if codex || both {

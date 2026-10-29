@@ -34,6 +34,9 @@ pub struct Node {
     /// Entries touching this module per week (Monday, UTC); only non-empty weeks.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub weekly: BTreeMap<NaiveDate, usize>,
+    /// Code under the module's `paths` changed after its doc was updated.
+    pub stale: bool,
+    pub stale_commits: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -79,6 +82,7 @@ pub fn build(ws: &Workspace) -> Result<Graph> {
         }
     }
 
+    let fresh = crate::stale::check(ws, &modules);
     let mut nodes: Vec<Node> = modules
         .iter()
         .map(|m| {
@@ -93,6 +97,8 @@ pub fn build(ws: &Workspace) -> Result<Graph> {
                 last_change,
                 missing: false,
                 weekly: weekly.remove(&m.meta.id).unwrap_or_default(),
+                stale: fresh.get(&m.meta.id).is_some_and(|s| s.is_stale()),
+                stale_commits: fresh.get(&m.meta.id).map_or(0, |s| s.commits.len()),
             }
         })
         .collect();
@@ -109,6 +115,8 @@ pub fn build(ws: &Workspace) -> Result<Graph> {
             entries,
             last_change,
             missing: true,
+            stale: false,
+            stale_commits: 0,
         });
     }
     Ok(Graph { nodes, edges, weeks })

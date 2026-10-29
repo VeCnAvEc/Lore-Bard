@@ -95,6 +95,16 @@ fn tools() -> Value {
                 "tags": ids,
                 "body": {"type": "string", "description": "Markdown: Purpose, Key files, How it works, Gotchas"}
             }, "required": ["id"]}
+        },
+        {
+            "name": "lore_doctor",
+            "description": "Health report of the knowledge base: broken frontmatter, unknown module ids, missing dependencies, duplicate commits, undescribed and stale modules.",
+            "inputSchema": {"type": "object", "properties": {}}
+        },
+        {
+            "name": "lore_stale",
+            "description": "Modules whose code changed after their doc was last updated, with the newest commit. Refresh the docs of modules you touched.",
+            "inputSchema": {"type": "object", "properties": {}}
         }
     ])
 }
@@ -218,6 +228,8 @@ fn call_tool(name: &str, args: &Value, project: Option<&str>) -> Result<String> 
             let (m, created) = ws.upsert_module(patch)?;
             Ok(format!("{} {} ({})", if created { "Created" } else { "Updated" }, m.meta.id, m.file))
         }
+        "lore_doctor" => Ok(lorebard_core::health::run(&ws)?.render(50)),
+        "lore_stale" => crate::maint::stale_report(&ws),
         _ => anyhow::bail!("unknown tool `{name}`"),
     }
 }
