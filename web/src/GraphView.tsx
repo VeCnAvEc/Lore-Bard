@@ -11,6 +11,7 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
+  useStore,
   type Edge,
   type Node,
   type NodeChange,
@@ -27,6 +28,8 @@ const NODE_H = 60
 const GROUP_PAD = 18
 const GROUP_HEADER = 26
 const HOT_DAYS = 7
+/** Below this zoom hovering a node does nothing (nodes are too small to aim at). */
+const HOVER_MIN_ZOOM = 0.6
 
 const OUT_COLOR = '#38bdf8' // focus → dependency ("uses")
 const IN_COLOR = '#f5a524' // dependent → focus ("used by")
@@ -281,11 +284,20 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey }: Props) {
   // Entering a node applies at once; leaving waits a moment, so moving between neighbouring nodes
   // doesn't flash the whole graph back to its idle state.
   const leaveTimer = useRef<number | undefined>(undefined)
-  const hoverTo = useCallback((id: string | null) => {
-    window.clearTimeout(leaveTimer.current)
-    if (id) setHover(id)
-    else leaveTimer.current = window.setTimeout(() => setHover(null), 80)
-  }, [])
+  // Zoomed far out the nodes are tiny and the pointer brushes over many of them: hover does
+  // nothing there (clicks still select), otherwise the whole graph keeps flickering.
+  const zoomedOut = useStore((s) => s.transform[2] < HOVER_MIN_ZOOM)
+  const hoverTo = useCallback(
+    (id: string | null) => {
+      window.clearTimeout(leaveTimer.current)
+      if (id && !zoomedOut) setHover(id)
+      else leaveTimer.current = window.setTimeout(() => setHover(null), 80)
+    },
+    [zoomedOut],
+  )
+  useEffect(() => {
+    if (zoomedOut) setHover(null)
+  }, [zoomedOut])
   useEffect(() => () => window.clearTimeout(leaveTimer.current), [])
   const [range, setRange] = useState<Range | null>(null)
   const weeks = useMemo(() => graph.weeks ?? [], [graph.weeks])
@@ -594,6 +606,7 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey }: Props) {
             <div className="muted">A → B: модуль A зависит от B</div>
             <div className="muted">Два пальца — двигать · щипок / Ctrl+колесо — зум</div>
             <div className="muted">Двойной клик / N — только связи · F — всё · Esc — снять выбор</div>
+            <div className="muted">При сильном отдалении наведение не подсвечивает — кликните по модулю или приблизьте</div>
           </div>
         )}
         <button className="legend-toggle" onClick={toggleLegend}>
