@@ -38,8 +38,22 @@ const IN_COLOR = '#f5a524' // dependent → focus ("used by")
 const IDLE_COLOR = '#7d8396'
 
 /** Infrastructure modules almost everything depends on; their edges hide the real structure. */
-const BASE_RE = /\/(common|config|database|lib|queues|app|api-client|ui|utils|shared|core)$/
-const isBase = (id: string) => BASE_RE.test(id)
+const BASE_RE =
+  /\/(common|config|database|lib|queues|app|api-client|ui|utils|shared|core|logger|redis|enums|types|constants|helpers|cache|metrics|mailer|prisma)$/
+// Base = matched by name, or imported by a large share of the graph.
+const HUB_SHARE = 0.4
+const baseCache = new WeakMap<Graph, Set<string>>()
+function isBase(graph: Graph, id: string): boolean {
+  let base = baseCache.get(graph)
+  if (!base) {
+    const inDegree = new Map<string, number>()
+    for (const e of graph.edges) inDegree.set(e.target, (inDegree.get(e.target) ?? 0) + 1)
+    const hub = Math.max(8, graph.nodes.length * HUB_SHARE)
+    base = new Set(graph.nodes.filter((n) => BASE_RE.test(n.id) || (inDegree.get(n.id) ?? 0) >= hub).map((n) => n.id))
+    baseCache.set(graph, base)
+  }
+  return base.has(id)
+}
 
 type Dir = 'LR' | 'TB'
 type XY = { x: number; y: number }
@@ -152,7 +166,7 @@ function dagreLayout(nodes: GraphNode[], links: GraphEdge[], dir: Dir, grouped: 
   return out
 }
 
-function moduleData(n: GraphNode, repos: Repo[], dir: Dir, now: number): ModuleData {
+function moduleData(n: GraphNode, repos: Repo[], dir: Dir, now: number, base: boolean): ModuleData {
   return {
     id: n.id,
     title: n.title,
@@ -160,7 +174,7 @@ function moduleData(n: GraphNode, repos: Repo[], dir: Dir, now: number): ModuleD
     missing: n.missing,
     hot: !!n.last_change && now - new Date(n.last_change).getTime() < HOT_DAYS * 86400_000,
     stale: n.stale ? (n.stale_commits ?? 1) : 0,
-    base: isBase(n.id),
+    base,
     color: repoColor(repos, n.repo),
     group: `repo:${n.repo ?? 'shared'}`,
     dir,
@@ -343,7 +357,7 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey }: Props) {
     }
     const nodes = graph.nodes.filter((n) => !hidden.has(n.repo ?? 'shared'))
     const ids = new Set(nodes.map((n) => n.id))
-    const links = graph.edges.filter((e) => ids.has(e.source) && ids.has(e.target) && !(hideBase && isBase(e.target)))
+    const links = graph.edges.filter((e) => ids.has(e.source) && ids.has(e.target) && !(hideBase && isBase(graph, e.target)))
     return { visible: nodes, layoutLinks: links }
   }, [graph, hidden, hideBase, focusMode, selected])
 
@@ -366,7 +380,7 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey }: Props) {
         position: saved[n.id] ?? auto[n.id],
         width: NODE_W,
         height: NODE_H,
-        data: moduleData(n, repos, dir, now),
+        data: moduleData(n, repos, dir, now, isBase(graph, n.id)),
       }))
       setNodes(withGroups(modules, repos, !focusMode))
       requestAnimationFrame(() => requestAnimationFrame(fit))
@@ -381,7 +395,7 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey }: Props) {
   useEffect(() => {
     const now = Date.now()
     const byId = new Map(graph.nodes.map((n) => [n.id, n]))
-    setNodes((nds) => nds.map((n) => (byId.has(n.id) ? { ...n, data: moduleData(byId.get(n.id)!, repos, dir, now) } : n)))
+    setNodes((nds) => nds.map((n) => (byId.has(n.id) ? { ...n, data: moduleData(byId.get(n.id)!, repos, dir, now, isBase(graph, n.id)) } : n)))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [graph])
 
@@ -515,7 +529,7 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey }: Props) {
   }, [layoutLinks, graph, focus, visibleIds])
 
   const hiddenBaseCount = useMemo(
-    () => (hideBase && !focusMode ? graph.edges.filter((e) => visibleIds.has(e.source) && visibleIds.has(e.target) && isBase(e.target)).length : 0),
+    () => (hideBase && !focusMode ? graph.edges.filter((e) => visibleIds.has(e.source) && visibleIds.has(e.target) && isBase(graph, e.target)).length : 0),
     [hideBase, focusMode, graph.edges, visibleIds],
   )
 
@@ -644,7 +658,7 @@ function RelationsCard(props: {
   const { node, uses, usedBy, graph, repos, onSelect, onPointerHold, onPointerRelease } = props
   const title = (id: string) => graph.nodes.find((n) => n.id === id)?.title ?? id
   const list = (ids: Set<string>, color: string, empty: string) => {
-    const sorted = [...ids].sort((a, b) => Number(isBase(a)) - Number(isBase(b)) || a.localeCompare(b))
+    const sorted = [...ids].sort((a, b) => Number(isBase(graph, a)) - Number(isBase(graph, b)) || a.localeCompare(b))
     if (sorted.length === 0) return <div className="muted small">{empty}</div>
     return (
       <div className="rel-list">

@@ -138,3 +138,26 @@ fn large_module_folders_are_not_truncated() {
     assert_eq!(res.candidates.len(), 120);
     assert_eq!(res.skipped, 0);
 }
+
+#[test]
+fn folder_modules_depend_on_what_they_import() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    let file = |p: &str, s: &str| {
+        fs::create_dir_all(r.join(p).parent().unwrap()).unwrap();
+        fs::write(r.join(p), s).unwrap();
+    };
+    file(
+        "src/modules/payment/payment.service.ts",
+        "import { W } from '../wallet/wallet.service';\nimport { F } from 'src/modules/fee/fee';",
+    );
+    file("src/modules/payment/payment.spec.ts", "import { K } from '../kyc/kyc';");
+    file("src/modules/wallet/wallet.service.ts", "import { Injectable } from '@nestjs/common';");
+    file("src/modules/fee/fee.ts", "export const F = 1;");
+    file("src/modules/kyc/kyc.ts", "import { W } from '@/modules/wallet';");
+    let res = scan_repo("back", r).unwrap();
+    let deps = |id: &str| res.candidates.iter().find(|c| c.id == id).unwrap().depends_on.clone();
+    assert_eq!(deps("back/payment"), vec!["back/fee", "back/wallet"], "spec files are ignored");
+    assert_eq!(deps("back/kyc"), vec!["back/wallet"]);
+    assert!(deps("back/wallet").is_empty());
+}

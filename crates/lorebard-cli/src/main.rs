@@ -507,6 +507,7 @@ fn scan_cmd(project: Option<&str>, only: Option<String>, dry_run: bool) -> Resul
         None => ws.manifest.repos.iter().map(|r| r.name.clone()).collect(),
     };
     let mut created = 0;
+    let mut linked = 0;
     for name in names {
         let Some(path) = ws.repo_path(&name) else {
             if ws.repo(&name).is_none() {
@@ -527,7 +528,16 @@ fn scan_cmd(project: Option<&str>, only: Option<String>, dry_run: bool) -> Resul
             )?;
         }
         for c in result.candidates {
-            if ws.module(&c.id)?.is_some() {
+            if let Some(existing) = ws.module(&c.id)? {
+                // Dependencies found in the code fill a doc that has none yet; a curated list is kept.
+                if existing.meta.depends_on.is_empty() && !c.depends_on.is_empty() {
+                    println!("  ~ {}  depends on {}", c.id, c.depends_on.join(", "));
+                    if !dry_run {
+                        let depends_on = Some(c.depends_on);
+                        ws.upsert_module(ModulePatch { id: c.id, depends_on, ..Default::default() })?;
+                        linked += 1;
+                    }
+                }
                 continue;
             }
             println!("  + {}  ({})", c.id, c.paths.join(", "));
@@ -547,6 +557,9 @@ fn scan_cmd(project: Option<&str>, only: Option<String>, dry_run: bool) -> Resul
     }
     if !dry_run {
         println!("created {created} module docs — ask your agent to fill in Purpose / How it works");
+        if linked > 0 {
+            println!("filled dependencies of {linked} existing module docs from imports");
+        }
     }
     Ok(())
 }

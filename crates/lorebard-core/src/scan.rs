@@ -237,6 +237,12 @@ pub fn scan_repo(repo: &str, path: &Path) -> Result<ScanResult> {
                 depends_on: vec![],
             });
         }
+        let folders: Vec<(String, String)> =
+            result.candidates.iter().map(|c| (c.id.clone(), c.paths[0].clone())).collect();
+        let mut deps = crate::imports::infer(&root, &folders);
+        for c in &mut result.candidates {
+            c.depends_on = deps.remove(&c.id).unwrap_or_default();
+        }
     }
 
     let mut seen = std::collections::HashSet::new();

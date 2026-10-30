@@ -8,6 +8,7 @@ pub mod frontmatter;
 pub mod gitlog;
 pub mod graph;
 pub mod health;
+pub mod imports;
 pub mod ingest;
 pub mod model;
 pub mod registry;

@@ -80,7 +80,7 @@ Id модуля — `<repo>/<name>` (например `back/auth`, `front/pages/
 | `lore projects` / `lore root` | известные на этом компе проекты / какой выбран сейчас |
 | `lore repo add <name> [--path] [--url] [--stack] [--description]` | добавить или обновить code-репу |
 | `lore repo path <name> <dir>` / `lore repo list` | привязать чекаут на этом компе / список реп |
-| `lore scan [repo] [--dry-run]` | найти модули в репах и создать заготовки docs для новых |
+| `lore scan [repo] [--dry-run]` | найти модули в репах и создать заготовки docs для новых; у папок-модулей связи берутся из `import` (TS/JS, Python) и дописываются в docs, где `depends_on` ещё пуст |
 | `lore module list / show <id> / path <id>` | список модулей, doc + история, путь к файлу |
 | `lore module set <id> [--title] [--summary] [--paths] [--depends-on] [--tags] [--body-file]` | создать или обновить doc; не указанные поля не меняются, `--depends-on ""` очищает |
 | `lore log --kind fix --title … -m back/auth --request … --reason … --response … --changes …` | записать изменение; `--date` — записать задним числом, `--stdin` / `--body-file` для длинного текста |
