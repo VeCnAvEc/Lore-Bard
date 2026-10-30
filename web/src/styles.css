@@ -106,14 +106,15 @@ code, pre { font-family: 'JetBrains Mono', ui-monospace, 'Cascadia Code', Consol
 
 /* graph: nodes */
 @keyframes node-in { from { opacity: 0; transform: scale(0.92); } to { opacity: 1; transform: none; } }
-@keyframes pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--c) 60%, transparent); } 100% { box-shadow: 0 0 0 7px transparent; } }
+/* transform + opacity only: animating box-shadow repaints the whole graph layer every frame */
+@keyframes pulse { 0% { transform: scale(1); opacity: 0.7; } 100% { transform: scale(2.4); opacity: 0; } }
 
 .gnode {
   width: 196px; height: 60px; padding: 9px 12px; border-radius: 10px;
   background: var(--bg-2); border: 1px solid var(--line); border-left: 4px solid var(--c);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15); position: relative; cursor: pointer;
   animation: node-in 0.35s ease-out backwards;
-  transition: opacity 0.2s, transform 0.2s, box-shadow 0.2s, border-color 0.2s;
+  transition: opacity 0.15s;
 }
 .gnode:hover { border-color: var(--c); box-shadow: var(--shadow); }
 .gnode.missing { border-style: dashed; background: transparent; }
@@ -125,7 +126,10 @@ code, pre { font-family: 'JetBrains Mono', ui-monospace, 'Cascadia Code', Consol
   border-radius: 10px; background: var(--c); color: #0e1015; font-size: 11px; font-weight: 700;
   display: flex; align-items: center; justify-content: center;
 }
-.hot-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--c); flex-shrink: 0; animation: pulse 1.6s ease-out infinite; }
+.hot-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--c); flex-shrink: 0; position: relative; }
+.hot-dot::after { content: ''; position: absolute; inset: 0; border-radius: 50%; background: var(--c); animation: pulse 1.6s ease-out infinite; }
+/* while a module is focused the pulse would only distract */
+.flow-wrap.has-focus .hot-dot::after { animation: none; }
 .gnode .react-flow__handle { opacity: 0; }
 
 /* relation label above a neighbour of the focused module */
@@ -140,7 +144,8 @@ code, pre { font-family: 'JetBrains Mono', ui-monospace, 'Cascadia Code', Consol
 .react-flow__node.is-both .gnode-rel { display: block; background: linear-gradient(90deg, #38bdf8, #f5a524); }
 .react-flow__node.is-both .gnode-rel::after { content: 'взаимно'; }
 
-.react-flow__node.is-dim .gnode { opacity: 0.18; }
+/* one wrapper class dims everything that is not the focused module or its neighbour */
+.has-focus .react-flow__node-module:not(.is-focus, .is-dep, .is-user, .is-both) .gnode { opacity: 0.18; }
 .react-flow__node.is-dep .gnode { border-color: #38bdf8; box-shadow: 0 0 0 2px color-mix(in srgb, #38bdf8 35%, transparent); }
 .react-flow__node.is-user .gnode { border-color: #f5a524; box-shadow: 0 0 0 2px color-mix(in srgb, #f5a524 35%, transparent); }
 .react-flow__node.is-both .gnode { border-color: #38bdf8; box-shadow: 0 0 0 2px color-mix(in srgb, #f5a524 35%, transparent); }
@@ -148,9 +153,9 @@ code, pre { font-family: 'JetBrains Mono', ui-monospace, 'Cascadia Code', Consol
 .react-flow__node.is-selected .gnode { border-color: var(--c); box-shadow: 0 0 0 4px color-mix(in srgb, var(--c) 45%, transparent), var(--shadow); }
 
 /* graph: edges */
-.react-flow__edge-path { transition: stroke-opacity 0.2s, stroke-width 0.2s; stroke-opacity: 0.45; }
+.react-flow__edge-path { stroke-opacity: 0.45; }
 .react-flow__edge.is-cross .react-flow__edge-path { stroke-opacity: 0.6; }
-.react-flow__edge.is-dim .react-flow__edge-path { stroke-opacity: 0.05; }
+.has-focus .react-flow__edge:not(.is-active) { opacity: 0.08; }
 .react-flow__edge.is-active .react-flow__edge-path { stroke-opacity: 1; }
 
 /* graph: repo frames */

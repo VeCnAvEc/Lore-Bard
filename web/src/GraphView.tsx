@@ -149,6 +149,8 @@ function RepoNode({ data }: NodeProps) {
 }
 
 const nodeTypes = { module: ModuleNode, repo: RepoNode }
+const miniFill = (n: Node) => (n.type === 'repo' ? 'transparent' : (n.data as ModuleData).color)
+const miniStroke = (n: Node) => (n.type === 'repo' ? (n.data as RepoData).color : 'transparent')
 
 // ---- layout ----------------------------------------------------------------------
 
@@ -489,6 +491,8 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
 
   const deadCounts = useMemo(() => (dead ? deadByModule(dead) : null), [dead])
 
+  // Dimming the rest of the graph is one class on the wrapper (.has-focus), so hovering touches only
+  // the focused module and its neighbours instead of re-rendering every node and edge.
   const shownNodes = useMemo(
     () =>
       nodes.map((n) => {
@@ -503,7 +507,7 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
                 ? 'is-dep'
                 : rel.usedBy.has(n.id)
                   ? 'is-user'
-                  : 'is-dim'
+                  : ''
         const inRange = rangeCounts?.get(n.id)
         const time = rangeCounts ? (inRange ? 't-in' : 't-out') : ''
         const deadCount = deadCounts ? (deadCounts.get(n.id) ?? NO_DEAD) : undefined
@@ -516,34 +520,48 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
     [nodes, selected, focus, rel, rangeCounts, deadCounts],
   )
 
+  // Edge objects are cached by id and state: React Flow re-renders only edges whose object changed,
+  // so a hover redraws just the focused module's links.
+  const edgeCache = useRef(new Map<string, Edge>())
+  const repoOf = useMemo(() => new Map(graph.nodes.map((n) => [n.id, n.repo])), [graph.nodes])
   const edges: Edge[] = useMemo(() => {
-    const repoOf = new Map(graph.nodes.map((n) => [n.id, n.repo]))
     // Base-module edges are hidden from the layout, but always drawn for the focused module.
     const drawn = new Map(layoutLinks.map((e) => [`${e.source}->${e.target}`, e]))
     if (focus)
       for (const e of graph.edges)
         if ((e.source === focus || e.target === focus) && visibleIds.has(e.source) && visibleIds.has(e.target))
           drawn.set(`${e.source}->${e.target}`, e)
-    return [...drawn.entries()].map(([id, e]) => {
-      const out = e.source === focus
-      const inc = e.target === focus
-      const crossRepo = repoOf.get(e.source) !== repoOf.get(e.target)
-      const color = out ? OUT_COLOR : inc ? IN_COLOR : IDLE_COLOR
-      return {
-        id,
-        source: e.source,
-        target: e.target,
-        animated: out || inc,
-        className: out || inc ? 'is-active' : focus ? 'is-dim' : crossRepo ? 'is-cross' : '',
-        // Never lift edges above nodes and give them no hit area: an edge crossing the hovered node
-        // would otherwise steal the pointer, fire mouseleave and make the highlight flicker on/off.
-        interactionWidth: 0,
-        focusable: false,
-        markerEnd: { type: MarkerType.ArrowClosed, color, width: 14, height: 14 },
-        style: { stroke: color, strokeWidth: out || inc ? 2.4 : 1.2, strokeDasharray: !out && !inc && crossRepo ? '6 4' : undefined },
+    const cache = edgeCache.current
+    const next = new Map<string, Edge>()
+    const out: Edge[] = []
+    for (const [id, e] of drawn) {
+      const state = e.source === focus ? 'out' : e.target === focus ? 'in' : repoOf.get(e.source) !== repoOf.get(e.target) ? 'cross' : 'idle'
+      const key = `${id}#${state}`
+      let edge = cache.get(key)
+      if (!edge) {
+        const active = state === 'out' || state === 'in'
+        const color = state === 'out' ? OUT_COLOR : state === 'in' ? IN_COLOR : IDLE_COLOR
+        edge = {
+          id,
+          source: e.source,
+          target: e.target,
+          className: active ? 'is-active' : state === 'cross' ? 'is-cross' : '',
+          // Never lift edges above nodes and give them no hit area: an edge crossing the hovered node
+          // would otherwise steal the pointer, fire mouseleave and make the highlight flicker on/off.
+          interactionWidth: 0,
+          focusable: false,
+          markerEnd: { type: MarkerType.ArrowClosed, color, width: 14, height: 14 },
+          style: { stroke: color, strokeWidth: active ? 2.4 : 1.2, strokeDasharray: state === 'cross' ? '6 4' : undefined },
+        }
       }
-    })
-  }, [layoutLinks, graph, focus, visibleIds])
+      next.set(key, edge)
+      out.push(edge)
+    }
+    // Keep the idle variants around so un-hovering reuses them instead of rebuilding.
+    for (const [k, v] of cache) if (!next.has(k) && next.size < drawn.size * 2) next.set(k, v)
+    edgeCache.current = next
+    return out
+  }, [layoutLinks, graph.edges, repoOf, focus, visibleIds])
 
   const hiddenBaseCount = useMemo(
     () => (hideBase && !focusMode ? graph.edges.filter((e) => visibleIds.has(e.source) && visibleIds.has(e.target) && isBase(graph, e.target)).length : 0),
@@ -566,23 +584,33 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
 
   const focusNode = focus ? graph.nodes.find((n) => n.id === focus) : undefined
 
+  const onNodeClick = useCallback((_: unknown, n: Node) => n.type === 'module' && onSelect(n.id), [onSelect])
+  const onNodeDoubleClick = useCallback(
+    (_: unknown, n: Node) => {
+      if (n.type !== 'module') return
+      onSelect(n.id)
+      setNeighbourhood(true)
+    },
+    [onSelect],
+  )
+  const onNodeMouseEnter = useCallback((_: unknown, n: Node) => n.type === 'module' && hoverTo(n.id), [hoverTo])
+  const onNodeMouseLeave = useCallback(() => hoverTo(null), [hoverTo])
+  const onPaneClick = useCallback(() => onSelect(null), [onSelect])
+
   return (
-    <div ref={wrapRef} className="flow-wrap">
+    <div ref={wrapRef} className={`flow-wrap ${focus ? 'has-focus' : ''}`}>
     <ReactFlow
       nodes={shownNodes}
       edges={edges}
       nodeTypes={nodeTypes}
       onNodesChange={onNodesChange}
       onNodeDragStop={persist}
-      onNodeClick={(_, n) => n.type === 'module' && onSelect(n.id)}
-      onNodeDoubleClick={(_, n) => {
-        if (n.type !== 'module') return
-        onSelect(n.id)
-        setNeighbourhood(true)
-      }}
-      onNodeMouseEnter={(_, n) => n.type === 'module' && hoverTo(n.id)}
-      onNodeMouseLeave={() => hoverTo(null)}
-      onPaneClick={() => onSelect(null)}
+      onNodeClick={onNodeClick}
+      onNodeDoubleClick={onNodeDoubleClick}
+      onNodeMouseEnter={onNodeMouseEnter}
+      onNodeMouseLeave={onNodeMouseLeave}
+      onPaneClick={onPaneClick}
+      onlyRenderVisibleElements
       // Touchpad: two-finger swipe pans, pinch zooms. Mouse: Ctrl + wheel zooms.
       panOnScroll
       panOnScrollSpeed={0.8}
@@ -603,8 +631,8 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
       <MiniMap
         pannable
         zoomable
-        nodeColor={(n) => (n.type === 'repo' ? 'transparent' : (n.data as ModuleData).color)}
-        nodeStrokeColor={(n) => (n.type === 'repo' ? (n.data as RepoData).color : 'transparent')}
+        nodeColor={miniFill}
+        nodeStrokeColor={miniStroke}
         maskColor="var(--minimap-mask)"
       />
 
