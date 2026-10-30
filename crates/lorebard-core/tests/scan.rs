@@ -126,3 +126,15 @@ fn stack_detection() {
     assert_eq!(detect_stack(r), vec!["node", "next", "react", "nestjs", "go", "python"], "python listed once");
     assert!(scan_repo("x", &r.join("missing")).is_err());
 }
+
+#[test]
+fn large_module_folders_are_not_truncated() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    for i in 0..120 {
+        fs::create_dir_all(r.join(format!("src/modules/m{i:03}"))).unwrap();
+    }
+    let res = scan_repo("back", r).unwrap();
+    assert_eq!(res.candidates.len(), 120);
+    assert_eq!(res.skipped, 0);
+}

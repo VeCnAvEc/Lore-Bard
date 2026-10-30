@@ -517,6 +517,9 @@ fn scan_cmd(project: Option<&str>, only: Option<String>, dry_run: bool) -> Resul
         };
         let result = scan::scan_repo(&name, &path).with_context(|| format!("scan {}", path.display()))?;
         println!("{name}: {} candidate modules (stack: {})", result.candidates.len(), result.stack.join(", "));
+        if result.skipped > 0 {
+            println!("  ! {} more folders skipped (limit reached) — add them with `lore module set`", result.skipped);
+        }
         if !dry_run && !result.stack.is_empty() && ws.repo(&name).is_some_and(|r| r.stack.is_empty()) {
             ws.add_repo(
                 RepoSpec { name: name.clone(), url: None, stack: result.stack.clone(), description: String::new() },

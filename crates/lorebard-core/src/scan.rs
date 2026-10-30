@@ -18,6 +18,8 @@ pub struct Candidate {
 pub struct ScanResult {
     pub stack: Vec<String>,
     pub candidates: Vec<Candidate>,
+    /// Candidates dropped by the `MAX_CANDIDATES` cap.
+    pub skipped: usize,
 }
 
 const NOISE: &[&str] = &[
@@ -59,7 +61,8 @@ const SOURCE_ROOTS: &[&str] = &[
     "modules",
 ];
 
-const MAX_CANDIDATES: usize = 80;
+/// Guards against scanning a folder of generated or vendored dirs; real module trees stay well below it.
+const MAX_CANDIDATES: usize = 500;
 
 fn subdirs(dir: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -188,7 +191,7 @@ fn npm_package(dir: &Path) -> Option<(String, Vec<String>)> {
 
 pub fn scan_repo(repo: &str, path: &Path) -> Result<ScanResult> {
     let root = dunce::canonicalize(path)?;
-    let mut result = ScanResult { stack: detect_stack(&root), candidates: vec![] };
+    let mut result = ScanResult { stack: detect_stack(&root), candidates: vec![], skipped: 0 };
 
     let cargo = cargo_members(&root);
     if !cargo.is_empty() {
@@ -238,6 +241,7 @@ pub fn scan_repo(repo: &str, path: &Path) -> Result<ScanResult> {
 
     let mut seen = std::collections::HashSet::new();
     result.candidates.retain(|c| seen.insert(c.id.clone()));
+    result.skipped = result.candidates.len().saturating_sub(MAX_CANDIDATES);
     result.candidates.truncate(MAX_CANDIDATES);
     Ok(result)
 }
