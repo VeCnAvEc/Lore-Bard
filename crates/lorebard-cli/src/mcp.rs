@@ -105,6 +105,13 @@ fn tools() -> Value {
             "name": "lore_stale",
             "description": "Modules whose code changed after their doc was last updated, with the newest commit. Refresh the docs of modules you touched.",
             "inputSchema": {"type": "object", "properties": {}}
+        },
+        {
+            "name": "lore_dead",
+            "description": "Unused code in the linked JS/TS repos: files unreachable by imports from any entry point, and exports nobody imports. Static analysis — verify before deleting.",
+            "inputSchema": {"type": "object", "properties": {
+                "module": {"type": "string", "description": "Only this module id (and its submodules)"}
+            }}
         }
     ])
 }
@@ -230,6 +237,7 @@ fn call_tool(name: &str, args: &Value, project: Option<&str>) -> Result<String> 
         }
         "lore_doctor" => Ok(lorebard_core::health::run(&ws)?.render(50)),
         "lore_stale" => crate::maint::stale_report(&ws),
+        "lore_dead" => crate::maint::dead_report(&ws, str_arg(args, "module")),
         _ => anyhow::bail!("unknown tool `{name}`"),
     }
 }

@@ -162,6 +162,14 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Find unused code in the linked JS/TS repos: unreachable files and exports nobody imports
+    Dead {
+        /// Only this module (and its submodules)
+        #[arg(short, long)]
+        module: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Check the knowledge base for problems (exit code 1 on errors)
     Doctor {
         #[arg(long)]
@@ -404,6 +412,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Ingest { repo, since, limit, dry_run } => maint::ingest(project, repo, since, limit, dry_run),
         Cmd::Stale { json } => maint::stale_cmd(project, json),
+        Cmd::Dead { module, json } => maint::dead_cmd(project, module.as_deref(), json),
         Cmd::Doctor { json } => maint::doctor(project, json),
         Cmd::Hook { cmd: HookCmd::Stop } => {
             hook::stop(project);

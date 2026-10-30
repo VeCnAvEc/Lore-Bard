@@ -136,3 +136,45 @@
   .sync-time { display: none; }
 }
 .st-more { align-self: flex-start; margin: 6px 0 0 38px; font-size: 12px; padding: 4px 10px; }
+
+/* ---- dead code ---- */
+:root { --dead: #f2555a; }
+.dead-repos { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 14px; }
+.dead-filters { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+.dead-filters input {
+  flex: 1; min-width: 220px; background: var(--bg-2); border: 1px solid var(--line); color: var(--text);
+  border-radius: 8px; padding: 8px 10px; font: inherit;
+}
+.seg { display: inline-flex; background: var(--bg-2); border: 1px solid var(--line); border-radius: 8px; padding: 2px; }
+.seg button { background: none; border: 0; color: var(--muted); padding: 6px 12px; border-radius: 6px; cursor: pointer; font: inherit; }
+.seg button.active { background: var(--bg-3); color: var(--text); }
+.dead-group { border-left: 3px solid var(--c); }
+.dead-group h3 { display: flex; align-items: baseline; gap: 4px; flex-wrap: wrap; }
+.dead-group h3 .link {
+  background: none; border: 0; padding: 0; color: var(--text); font: inherit; font-weight: 700; cursor: pointer;
+  font-family: ui-monospace, Consolas, monospace;
+}
+.dead-group h3 .link:hover { color: var(--c); text-decoration: underline; }
+.dead-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.dead-list li { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 13px; min-width: 0; }
+.dead-list a { color: var(--text); text-decoration: none; font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+.dead-list a:hover { color: var(--c); text-decoration: underline; }
+.dead-list a.muted { color: var(--muted); }
+.dead-list code { font-weight: 650; }
+.dead-tag {
+  flex-shrink: 0; font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 5px;
+  background: var(--bg-3); color: var(--muted); min-width: 62px; text-align: center;
+}
+.dead-tag.file { background: color-mix(in srgb, var(--dead) 22%, transparent); color: var(--dead); }
+
+/* graph overlay */
+.gnode-dead {
+  position: absolute; top: -9px; left: 10px; font-size: 10.5px; font-weight: 700; padding: 1px 6px;
+  border-radius: 5px; background: var(--dead); color: #fff;
+}
+.react-flow__node.d-no .gnode { opacity: 0.22; }
+.react-flow__node.d-yes .gnode { box-shadow: 0 0 0 1.5px var(--dead); }
+.rel-dead .rel-label { color: var(--dead); }
+.rel-dead .rel-item { grid-template-columns: 1fr; text-decoration: none; color: var(--text); }
+.rel-dead .rel-id { grid-column: 1; }
+.rel-more { background: none; border: 0; color: var(--dead); font: inherit; font-size: 12px; text-align: left; padding: 4px 6px; cursor: pointer; }

@@ -19,7 +19,7 @@ import {
 } from '@xyflow/react'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import Bard from './Bard'
-import { repoColor, type Graph, type GraphEdge, type GraphNode, type Repo } from './api'
+import { deadByModule, editorLink, repoColor, type DeadCount, type DeadReport, type Graph, type GraphEdge, type GraphNode, type Repo } from './api'
 import { entriesWord } from './insights'
 import TimelineSlider, { type Range } from './TimelineSlider'
 
@@ -30,6 +30,7 @@ const GROUP_HEADER = 26
 const HOT_DAYS = 7
 /** Below this zoom hovering a node does nothing (nodes are too small to aim at). */
 const HOVER_MIN_ZOOM = 0.6
+const NO_DEAD: DeadCount = { files: 0, exports: 0 }
 const HOVER_LEAVE_MS = 400
 const HOVER_SWITCH_MS = 150
 
@@ -71,6 +72,8 @@ type ModuleData = {
   dir: Dir
   /** Entries in the timeline range; undefined when no range is selected. */
   inRange?: number
+  /** Unused files / exports found in the module; undefined while the dead-code view is off. */
+  dead?: DeadCount
 }
 
 type RepoData = { label: string; color: string; count: number }
@@ -111,6 +114,11 @@ function ModuleNode({ data }: NodeProps) {
       {d.stale > 0 && (
         <span className="gnode-stale" title={`Код модуля менялся после обновления описания: ${d.stale} коммит(ов). Обновите doc (lore stale).`}>
           устарел
+        </span>
+      )}
+      {d.dead && d.dead.files + d.dead.exports > 0 && (
+        <span className="gnode-dead" title={`Не используется: файлов — ${d.dead.files}, экспортов — ${d.dead.exports}`}>
+          ☠ {d.dead.files + d.dead.exports}
         </span>
       )}
       {d.inRange !== undefined
@@ -264,6 +272,11 @@ type Props = {
   selected: string | null
   onSelect: (id: string | null) => void
   storageKey: string
+  /** Unused-code report while that view is on, otherwise null. */
+  dead: DeadReport | null
+  onShowDead: () => void
+  deadLoading: boolean
+  onToggleDead: () => void
 }
 
 export default function GraphView(props: Props) {
@@ -284,7 +297,7 @@ export default function GraphView(props: Props) {
   )
 }
 
-function Flow({ graph, repos, hidden, selected, onSelect, storageKey }: Props) {
+function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, deadLoading, onToggleDead, onShowDead }: Props) {
   const rf = useReactFlow()
   const wrapRef = usePinchZoom(rf)
   const [dir, setDir] = useState<Dir>(() => load(`${storageKey}:dir`, 'LR'))
@@ -474,6 +487,8 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey }: Props) {
     return { uses, usedBy }
   }, [focus, graph.edges])
 
+  const deadCounts = useMemo(() => (dead ? deadByModule(dead) : null), [dead])
+
   const shownNodes = useMemo(
     () =>
       nodes.map((n) => {
@@ -491,12 +506,14 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey }: Props) {
                   : 'is-dim'
         const inRange = rangeCounts?.get(n.id)
         const time = rangeCounts ? (inRange ? 't-in' : 't-out') : ''
-        const full = [cls, time, n.id === selected && 'is-selected'].filter(Boolean).join(' ')
+        const deadCount = deadCounts ? (deadCounts.get(n.id) ?? NO_DEAD) : undefined
+        const deadCls = deadCount ? (deadCount.files + deadCount.exports > 0 ? 'd-yes' : 'd-no') : ''
+        const full = [cls, time, deadCls, n.id === selected && 'is-selected'].filter(Boolean).join(' ')
         const data = n.data as ModuleData
-        if (full === (n.className ?? '') && data.inRange === inRange) return n
-        return { ...n, className: full, data: data.inRange === inRange ? data : { ...data, inRange } }
+        if (full === (n.className ?? '') && data.inRange === inRange && data.dead === deadCount) return n
+        return { ...n, className: full, data: { ...data, inRange, dead: deadCount } }
       }),
-    [nodes, selected, focus, rel, rangeCounts],
+    [nodes, selected, focus, rel, rangeCounts, deadCounts],
   )
 
   const edges: Edge[] = useMemo(() => {
@@ -602,6 +619,13 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey }: Props) {
             {hideBase ? `⋯ Показать базовые связи (${hiddenBaseCount})` : '⋯ Скрыть базовые связи'}
           </button>
         )}
+        <button
+          className={dead ? 'on' : ''}
+          onClick={onToggleDead}
+          title="Подсветить модули с неиспользуемыми файлами и экспортами (по графу импортов)"
+        >
+          {deadLoading ? '☠ Ищу…' : dead ? '☠ Скрыть мёртвый код' : '☠ Мёртвый код'}
+        </button>
         <button onClick={toggleDir} title="Направление раскладки">
           {dir === 'LR' ? '→ Слева направо' : '↓ Сверху вниз'}
         </button>
@@ -615,7 +639,7 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey }: Props) {
         </button>
       </Panel>
 
-      {focusNode && <RelationsCard node={focusNode} uses={rel.uses} usedBy={rel.usedBy} graph={graph} repos={repos} onSelect={onSelect} onPointerHold={holdHover} onPointerRelease={() => hoverTo(null)} />}
+      {focusNode && <RelationsCard node={focusNode} uses={rel.uses} usedBy={rel.usedBy} graph={graph} repos={repos} onSelect={onSelect} dead={dead} onShowDead={onShowDead} onPointerHold={holdHover} onPointerRelease={() => hoverTo(null)} />}
 
       <Panel position="bottom-left" className={`graph-legend ${legendOpen ? 'open' : ''}`}>
         {legendOpen && (
@@ -652,10 +676,12 @@ function RelationsCard(props: {
   graph: Graph
   repos: Repo[]
   onSelect: (id: string) => void
+  dead: DeadReport | null
+  onShowDead: () => void
   onPointerHold: () => void
   onPointerRelease: () => void
 }) {
-  const { node, uses, usedBy, graph, repos, onSelect, onPointerHold, onPointerRelease } = props
+  const { node, uses, usedBy, graph, repos, onSelect, dead, onShowDead, onPointerHold, onPointerRelease } = props
   const title = (id: string) => graph.nodes.find((n) => n.id === id)?.title ?? id
   const list = (ids: Set<string>, color: string, empty: string) => {
     const sorted = [...ids].sort((a, b) => Number(isBase(graph, a)) - Number(isBase(graph, b)) || a.localeCompare(b))
@@ -693,6 +719,42 @@ function RelationsCard(props: {
         <div className="rel-label">← Используется в · {usedBy.size}</div>
         {list(usedBy, IN_COLOR, 'Никто не использует')}
       </div>
+      {dead && <DeadSection id={node.id} dead={dead} onShowAll={onShowDead} />}
     </Panel>
+  )
+}
+
+const DEAD_PREVIEW = 8
+
+/** The focused module's unused files and exports, in the relations card. */
+function DeadSection({ id, dead, onShowAll }: { id: string; dead: DeadReport; onShowAll: () => void }) {
+  const inside = (m: string | null) => m === id
+  const items = [
+    ...dead.files.filter((f) => inside(f.module)).map((f) => ({ key: f.abs, label: f.path.split('/').pop()!, hint: 'файл', href: editorLink(f.abs) })),
+    ...dead.exports
+      .filter((e) => inside(e.module))
+      .map((e) => ({ key: `${e.abs}:${e.line}:${e.name}`, label: e.name, hint: `${e.path.split('/').pop()}:${e.line}`, href: editorLink(e.abs, e.line) })),
+  ]
+  return (
+    <div className="rel-section rel-dead">
+      <div className="rel-label">☠ Не используется · {items.length}</div>
+      {items.length === 0 ? (
+        <div className="muted small">Весь код модуля используется</div>
+      ) : (
+        <div className="rel-list">
+          {items.slice(0, DEAD_PREVIEW).map((it) => (
+            <a key={it.key} className="rel-item" href={it.href} title="Открыть в VS Code">
+              <span className="rel-title">{it.label}</span>
+              <span className="rel-id">{it.hint}</span>
+            </a>
+          ))}
+          {items.length > DEAD_PREVIEW && (
+            <button className="rel-more" onClick={onShowAll}>
+              ещё {items.length - DEAD_PREVIEW} → вкладка «Мёртвый код»
+            </button>
+          )}
+        </div>
+      )}
+    </div>
   )
 }

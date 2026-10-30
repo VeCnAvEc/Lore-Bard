@@ -45,6 +45,24 @@ export type Stats = {
   connected: Degree[]
 }
 
+export type DeadFile = { repo: string; path: string; abs: string; module: string | null; lines: number }
+export type DeadExport = { repo: string; path: string; abs: string; module: string | null; name: string; kind: string; line: number }
+export type DeadRepo = { name: string; files: number; entries: number; skipped: string | null }
+export type DeadReport = { repos: DeadRepo[]; files: DeadFile[]; exports: DeadExport[] }
+export type DeadCount = { files: number; exports: number }
+
+/** Dead-code counts per module id. */
+export function deadByModule(r: DeadReport): Map<string, DeadCount> {
+  const out = new Map<string, DeadCount>()
+  const slot = (m: string) => out.get(m) ?? out.set(m, { files: 0, exports: 0 }).get(m)!
+  for (const f of r.files) if (f.module) slot(f.module).files++
+  for (const e of r.exports) if (e.module) slot(e.module).exports++
+  return out
+}
+
+/** Opens the file at a line in the local VS Code. */
+export const editorLink = (abs: string, line = 1) => `vscode://file/${abs}:${line}`
+
 export type SyncStatus = {
   repo: boolean
   remote: string | null
@@ -154,6 +172,7 @@ export const api = {
   search: (query: string) => get<Hit[]>(`/api/search?q=${q(query)}`),
   brief: (modules: string[]) => get<{ markdown: string }>(`/api/brief?module=${q(modules.join(','))}`),
   stats: () => get<Stats>('/api/stats'),
+  dead: () => get<DeadReport>('/api/dead'),
   syncStatus: () => get<SyncStatus>('/api/sync'),
   syncNow: () => send<SyncStatus>('POST', '/api/sync'),
 }

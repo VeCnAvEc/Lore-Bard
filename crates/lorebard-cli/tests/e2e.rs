@@ -283,3 +283,30 @@ fn mcp_stdio_server() {
     assert_eq!(resps[12]["result"], json!({}));
     assert_eq!(resps.last().unwrap()["error"]["code"], -32700);
 }
+
+#[test]
+fn dead_code_report() {
+    let env = Env::new();
+    let w = |rel: &str, s: &str| {
+        let p = env.path(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, s).unwrap();
+    };
+    w("web/package.json", r#"{"name":"web","main":"dist/main.js"}"#);
+    w("web/src/main.ts", "import { used } from './modules/a/a';\nused();");
+    w("web/src/modules/a/a.ts", "export function used() {}\nexport function forgotten() {}");
+    w("web/src/modules/b/b.ts", "export const orphan = 1;");
+    env.ok(&["init", "dead-context", "--name", "dead"]);
+    env.ok(&["-p", "dead", "repo", "add", "web", "--path", env.path("web").to_str().unwrap()]);
+    env.ok(&["-p", "dead", "scan"]);
+
+    let out = env.ok(&["-p", "dead", "dead"]);
+    assert!(
+        out.contains("Unreachable files: 1") && out.contains("web/src/modules/b/b.ts") && out.contains("[web/b]"),
+        "{out}"
+    );
+    assert!(out.contains("Unused exports: 1") && out.contains("function forgotten"), "{out}");
+    let json: Value = serde_json::from_str(&env.ok(&["-p", "dead", "dead", "-m", "web/a", "--json"])).unwrap();
+    assert_eq!(json["files"].as_array().unwrap().len(), 0, "module filter");
+    assert_eq!(json["exports"][0]["name"], "forgotten");
+}

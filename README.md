@@ -95,6 +95,7 @@ Id модуля — `<repo>/<name>` (например `back/auth`, `front/pages/
 | `lore sync [-m msg]` | commit + pull --rebase + push context-репы |
 | `lore ingest [repo] [--since дата_или_sha] [--dry-run]` | новые коммиты code-реп → черновики записей (`draft,ingested`); маркер в `.lore-state/ingest.toml` (коммитится) |
 | `lore stale [--json]` | модули, чей код менялся после обновления их doc (`updated:` во frontmatter) |
+| `lore dead [-m модуль] [--json]` | мёртвый код в JS/TS-репах: файлы, недостижимые по импортам от точек входа, и экспорты, которые никто не импортирует |
 | `lore doctor [--json]` | проверка базы: битый frontmatter, неизвестные модули, висячие `depends_on`, дубли коммитов…; exit 1 при ошибках |
 | `lore install [--claude] [--codex] [--hooks]` | поставить интеграции для агентов; `--hooks` — Stop-хук Claude Code |
 | `lore hook stop` | вызывается хуком: если в репе есть незаписанная работа, просит агента сделать `lore log` |
@@ -112,6 +113,8 @@ Id модуля — `<repo>/<name>` (например `back/auth`, `front/pages/
 - **Лента** изменений с фильтром по видам; записи и модули **редактируются прямо в браузере**
   (markdown с превью), ссылки на коммиты ведут на GitHub/GitLab.
 - **Статистика**: самые «болезненные» модули (fix + incident), активность по неделям, авторы и агенты.
+- **Мёртвый код**: неиспользуемые файлы и экспорты по модулям, каждый открывается в VS Code; на графе кнопка «☠ Мёртвый код»
+  подсвечивает модули с находками, а карточка модуля показывает, что именно в нём не используется.
 - **Сага для агента**: тот же brief, что и `lore tell`, — скопировать и вставить любому агенту.
 - Переключатель проектов (`--all`), индикатор git-синхронизации, светлая / тёмная тема.
 
@@ -136,7 +139,7 @@ args = ["mcp"]
 
 MCP-инструменты: `lore_brief` (с `task` / `files` / `budget`), `lore_which`, `lore_list_modules`,
 `lore_get_module`, `lore_search`, `lore_recent_changes`, `lore_log_change`, `lore_upsert_module`,
-`lore_doctor`, `lore_stale`. Имя агента в записях берётся из
+`lore_doctor`, `lore_stale`, `lore_dead`. Имя агента в записях берётся из
 `--agent` или `LORE_AGENT`, автор — из `git config user.name` context-репы.
 
 ## Разработка

@@ -1,17 +1,24 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
-import { api, formatDate, repoColor, type Entry, type Graph, type Hit, type Module, type Project, type Repo } from './api'
+import { api, formatDate, repoColor, type DeadReport, type Entry, type Graph, type Hit, type Module, type Project, type Repo } from './api'
 import GraphView from './GraphView'
 import Markdown from './Markdown'
 import { Commits, EditModuleButton, EditorProvider, EntryActions, NewEntryButton, NewModuleButton } from './Editors'
 import ProjectSwitcher from './ProjectSwitcher'
 import { ToastProvider } from './Toasts'
 import Stats from './Stats'
+import DeadCode from './DeadCode'
 import SyncIndicator from './SyncIndicator'
 import Bard from './Bard'
 import { THEME_LABEL, useTheme } from './theme'
 
-type Tab = 'graph' | 'timeline' | 'stats' | 'brief'
-const TAB_LABELS: Record<Tab, string> = { graph: 'Граф', timeline: 'Лента', stats: 'Статистика', brief: 'Сага для агента' }
+type Tab = 'graph' | 'timeline' | 'stats' | 'dead' | 'brief'
+const TAB_LABELS: Record<Tab, string> = {
+  graph: 'Граф',
+  timeline: 'Лента',
+  stats: 'Статистика',
+  dead: 'Мёртвый код',
+  brief: 'Сага для агента',
+}
 
 const KINDS = ['fix', 'feature', 'refactor', 'decision', 'incident', 'note']
 
@@ -29,6 +36,38 @@ function useCopy() {
   return { copied, copy }
 }
 
+/**
+ * The unused-code report, fetched on first need (the dead-code tab, or the graph overlay switched on)
+ * and kept per project; the analysis reads the whole repo, so focus/refresh don't redo it.
+ */
+function useDeadCode(projectName: string | undefined, tabOpen: boolean) {
+  const [on, setOn] = useState(false)
+  const [report, setReport] = useState<DeadReport | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const reload = useCallback(() => {
+    setLoading(true)
+    api
+      .dead()
+      .then((r) => {
+        setReport(r)
+        setError(null)
+      })
+      .catch((e) => setError(String(e)))
+      .finally(() => setLoading(false))
+  }, [])
+  useEffect(() => {
+    setReport(null)
+    setError(null)
+  }, [projectName])
+  const needed = on || tabOpen
+  useEffect(() => {
+    if (needed && projectName && !report && !loading && !error) reload()
+  }, [needed, projectName, report, loading, error, reload])
+  const toggle = useCallback(() => setOn((v) => !v), [])
+  return { on, toggle, report, loading, error, reload }
+}
+
 export default function App() {
   const [project, setProject] = useState<Project | null>(null)
   const [graph, setGraph] = useState<Graph>({ nodes: [], edges: [] })
@@ -38,6 +77,7 @@ export default function App() {
   const [selected, setSelected] = useState<string | null>(null)
   const [hidden, setHidden] = useState<Set<string>>(new Set())
   const [version, setVersion] = useState(0)
+  const dead = useDeadCode(project?.name, tab === 'dead')
 
   const reload = useCallback(async () => {
     try {
@@ -142,10 +182,17 @@ export default function App() {
               selected={selected}
               onSelect={setSelected}
               storageKey={`lore:${project.name}`}
+              dead={dead.on ? dead.report : null}
+              deadLoading={dead.on && dead.loading}
+              onToggleDead={dead.toggle}
+              onShowDead={() => setTab('dead')}
             />
           )}
           {tab === 'timeline' && <Timeline repos={project.repos} version={version} onOpen={open} />}
           {tab === 'stats' && <Stats repos={project.repos} version={version} onOpen={open} />}
+          {tab === 'dead' && (
+            <DeadCode report={dead.report} loading={dead.loading} error={dead.error} repos={project.repos} onReload={dead.reload} onOpen={open} />
+          )}
           {tab === 'brief' &&<Brief selected={selected} version={version} />}
         </main>
         {selected && (

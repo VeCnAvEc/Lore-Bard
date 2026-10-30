@@ -1,9 +1,9 @@
-//! Keeping the knowledge base fresh: `lore ingest`, `lore stale`, `lore doctor`.
+//! Keeping the knowledge base fresh: `lore ingest`, `lore stale`, `lore dead`, `lore doctor`.
 
 use crate::context;
 use anyhow::{bail, Result};
 use lorebard_core::ingest::{self, Options};
-use lorebard_core::{health, stale, Workspace};
+use lorebard_core::{deadcode, health, stale, Workspace};
 
 pub fn ingest(
     project: Option<&str>,
@@ -107,4 +107,54 @@ pub fn doctor(project: Option<&str>, json: bool) -> Result<()> {
         std::process::exit(1);
     }
     Ok(())
+}
+
+pub fn dead_cmd(project: Option<&str>, module: Option<&str>, json: bool) -> Result<()> {
+    let ws = context::open(project)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&dead_filtered(&ws, module)?)?);
+    } else {
+        print!("{}", dead_report(&ws, module)?);
+    }
+    Ok(())
+}
+
+fn dead_filtered(ws: &Workspace, module: Option<&str>) -> Result<deadcode::DeadReport> {
+    let mut report = deadcode::analyze(ws)?;
+    if let Some(m) = module {
+        let inside = |id: &Option<String>| id.as_deref().is_some_and(|id| id == m || id.starts_with(&format!("{m}/")));
+        report.files.retain(|f| inside(&f.module));
+        report.exports.retain(|e| inside(&e.module));
+    }
+    Ok(report)
+}
+
+/// Unused files and exports as text, for `lore dead` and the `lore_dead` MCP tool.
+pub fn dead_report(ws: &Workspace, module: Option<&str>) -> Result<String> {
+    use std::fmt::Write;
+    let report = dead_filtered(ws, module)?;
+    let mut out = String::new();
+    for r in &report.repos {
+        match &r.skipped {
+            Some(why) => writeln!(out, "{}: skipped — {why}", r.name)?,
+            None => writeln!(out, "{}: {} files, {} entry points", r.name, r.files, r.entries)?,
+        }
+    }
+    let lines: usize = report.files.iter().map(|f| f.lines).sum();
+    writeln!(out, "\nUnreachable files: {} ({lines} lines)", report.files.len())?;
+    for f in &report.files {
+        let m = f.module.as_ref().map(|m| format!("  [{m}]")).unwrap_or_default();
+        writeln!(out, "  {}/{}  ({} lines){m}", f.repo, f.path, f.lines)?;
+    }
+    writeln!(out, "\nUnused exports: {}", report.exports.len())?;
+    for e in &report.exports {
+        writeln!(out, "  {}/{}:{}  {} {}", e.repo, e.path, e.line, e.kind, e.name)?;
+    }
+    if !report.files.is_empty() || !report.exports.is_empty() {
+        writeln!(
+            out,
+            "\nStatic analysis: code reached only by reflection, string-based DI or external callers looks unused too — check before deleting."
+        )?;
+    }
+    Ok(out)
 }

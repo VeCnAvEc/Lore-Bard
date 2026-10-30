@@ -3,6 +3,7 @@
 
 pub mod brief;
 pub mod config;
+pub mod deadcode;
 pub mod focus;
 pub mod frontmatter;
 pub mod gitlog;
