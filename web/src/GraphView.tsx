@@ -28,6 +28,10 @@ const NODE_W = 196
 const NODE_H = 60
 const GROUP_PAD = 18
 const GROUP_HEADER = 26
+const REPO_GAP = 120
+/** Above this many modules the overview draws a skeleton of the links. */
+const SKELETON_FROM = 40
+const SKELETON_LINKS = 2
 const HOT_DAYS = 7
 /** Below this zoom hovering a node does nothing (nodes are too small to aim at). */
 const HOVER_MIN_ZOOM = 0.6
@@ -42,8 +46,8 @@ const IDLE_COLOR = '#7d8396'
 
 /** Infrastructure modules almost everything depends on; their edges hide the real structure. */
 const BASE_RE =
-  /\/(common|config|database|lib|queues|app|api-client|ui|utils|shared|core|logger|redis|enums|types|constants|helpers|cache|metrics|mailer|prisma)$/
-// Base = matched by name, or imported by a large share of the graph.
+  /\/(common|config|database|lib|queues|app|api-client|ui|utils|shared|core|logger|redis|enums|types|constants|helpers|cache|metrics|mailer|prisma|app-shell|layout)$/
+// Base = matched by name, or imported by a large share of its repo.
 const HUB_SHARE = 0.4
 const baseCache = new WeakMap<Graph, Set<string>>()
 function isBase(graph: Graph, id: string): boolean {
@@ -51,8 +55,10 @@ function isBase(graph: Graph, id: string): boolean {
   if (!base) {
     const inDegree = new Map<string, number>()
     for (const e of graph.edges) inDegree.set(e.target, (inDegree.get(e.target) ?? 0) + 1)
-    const hub = Math.max(8, graph.nodes.length * HUB_SHARE)
-    base = new Set(graph.nodes.filter((n) => BASE_RE.test(n.id) || (inDegree.get(n.id) ?? 0) >= hub).map((n) => n.id))
+    const inRepo = new Map<string | null | undefined, number>()
+    for (const n of graph.nodes) inRepo.set(n.repo, (inRepo.get(n.repo) ?? 0) + 1)
+    const isHub = (n: GraphNode) => (inDegree.get(n.id) ?? 0) >= Math.max(8, (inRepo.get(n.repo) ?? 0) * HUB_SHARE)
+    base = new Set(graph.nodes.filter((n) => BASE_RE.test(n.id) || isHub(n)).map((n) => n.id))
     baseCache.set(graph, base)
   }
   return base.has(id)
@@ -164,24 +170,56 @@ const miniStroke = (n: Node) => (n.type === 'repo' ? (n.data as RepoData).color 
 
 // ---- layout ----------------------------------------------------------------------
 
-function dagreLayout(nodes: GraphNode[], links: GraphEdge[], dir: Dir, grouped: boolean): Record<string, XY> {
-  const g = new dagre.graphlib.Graph({ compound: grouped })
-  g.setGraph({ rankdir: dir, nodesep: 30, ranksep: grouped ? 90 : 120, marginx: 40, marginy: 40 })
+function dagreLayout(nodes: GraphNode[], links: GraphEdge[], dir: Dir): Record<string, XY> {
+  const g = new dagre.graphlib.Graph()
+  g.setGraph({ rankdir: dir, nodesep: 30, ranksep: 120, marginx: 40, marginy: 40 })
   g.setDefaultEdgeLabel(() => ({}))
-  for (const n of nodes) {
-    g.setNode(n.id, { width: NODE_W, height: NODE_H })
-    if (grouped) {
-      const group = `repo:${n.repo ?? 'shared'}`
-      if (!g.hasNode(group)) g.setNode(group, {})
-      g.setParent(n.id, group)
-    }
-  }
+  for (const n of nodes) g.setNode(n.id, { width: NODE_W, height: NODE_H })
   for (const e of links) g.setEdge(e.source, e.target)
   dagre.layout(g)
   const out: Record<string, XY> = {}
   for (const n of nodes) {
     const p = g.node(n.id)
     out[n.id] = { x: p.x - NODE_W / 2, y: p.y - NODE_H / 2 }
+  }
+  return out
+}
+
+/**
+ * The overview of a big graph: each module keeps only its most specific links, those to the modules
+ * few others use. All of them still show for the focused module and with "show base links".
+ */
+function skeleton(links: GraphEdge[]): GraphEdge[] {
+  const inDegree = new Map<string, number>()
+  for (const e of links) inDegree.set(e.target, (inDegree.get(e.target) ?? 0) + 1)
+  const bySource = new Map<string, GraphEdge[]>()
+  for (const e of links) bySource.set(e.source, [...(bySource.get(e.source) ?? []), e])
+  const rarest = (a: GraphEdge, b: GraphEdge) => inDegree.get(a.target)! - inDegree.get(b.target)! || a.target.localeCompare(b.target)
+  return [...bySource.values()].flatMap((out) => [...out].sort(rarest).slice(0, SKELETON_LINKS))
+}
+
+/**
+ * One layout per repo, stacked across the flow. Links between repos stay out of it: with a few
+ * repos they tie everything into one huge rank and the whole graph shrinks to dots.
+ */
+function repoLayout(nodes: GraphNode[], links: GraphEdge[], dir: Dir): Record<string, XY> {
+  const repos = new Map<string, GraphNode[]>()
+  for (const n of nodes) repos.set(n.repo ?? 'shared', [...(repos.get(n.repo ?? 'shared') ?? []), n])
+  const out: Record<string, XY> = {}
+  let offset = 0
+  for (const members of repos.values()) {
+    const ids = new Set(members.map((n) => n.id))
+    const part = dagreLayout(members, links.filter((e) => ids.has(e.source) && ids.has(e.target)), dir)
+    const across = (p: XY) => (dir === 'LR' ? p.y : p.x)
+    const spots = Object.values(part)
+    const start = Math.min(...spots.map(across))
+    let end = start
+    for (const [id, p] of Object.entries(part)) {
+      const shift = offset - start
+      out[id] = dir === 'LR' ? { x: p.x, y: p.y + shift } : { x: p.x + shift, y: p.y }
+      end = Math.max(end, across(p) + (dir === 'LR' ? NODE_H : NODE_W))
+    }
+    offset += end - start + REPO_GAP
   }
   return out
 }
@@ -437,9 +475,18 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
     }
     const nodes = graph.nodes.filter((n) => !hidden.has(n.repo ?? 'shared'))
     const ids = new Set(nodes.map((n) => n.id))
-    const links = graph.edges.filter((e) => ids.has(e.source) && ids.has(e.target) && !(hideBase && isBase(graph, e.target)))
-    return { visible: nodes, layoutLinks: links }
-  }, [graph, hidden, hideBase, focusMode, selected])
+    const repoOf = new Map(nodes.map((n) => [n.id, n.repo]))
+    const links = graph.edges.filter(
+      (e) =>
+        ids.has(e.source) &&
+        ids.has(e.target) &&
+        !(hideBase && isBase(graph, e.target)) &&
+        (apiOn || repoOf.get(e.source) === repoOf.get(e.target)),
+    )
+    if (!hideBase || nodes.length < SKELETON_FROM) return { visible: nodes, layoutLinks: links }
+    const cross = links.filter((e) => repoOf.get(e.source) !== repoOf.get(e.target))
+    return { visible: nodes, layoutLinks: [...skeleton(links.filter((e) => repoOf.get(e.source) === repoOf.get(e.target))), ...cross] }
+  }, [graph, hidden, hideBase, focusMode, selected, apiOn])
 
   const visibleIds = useMemo(() => new Set(visible.map((n) => n.id)), [visible])
   const structure = useMemo(
@@ -451,8 +498,10 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
 
   const rebuild = useCallback(
     (useSaved: boolean) => {
-      const auto = dagreLayout(visible, layoutLinks, dir, !focusMode)
-      const saved: Record<string, XY> = useSaved && !focusMode ? load(posKey, {}) : {}
+      const auto = focusMode ? dagreLayout(visible, layoutLinks, dir) : repoLayout(visible, layoutLinks, dir)
+      // Positions are saved for all modules at once, so a module without one means the set changed.
+      const stored: Record<string, XY> = useSaved && !focusMode ? load(posKey, {}) : {}
+      const saved = visible.every((n) => stored[n.id]) ? stored : {}
       const now = Date.now()
       const modules: Node[] = visible.map((n) => ({
         id: n.id,
@@ -634,8 +683,8 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
   }, [layoutLinks, graph.edges, repoOf, focus, visibleIds])
 
   const hiddenBaseCount = useMemo(
-    () => (hideBase && !focusMode ? graph.edges.filter((e) => visibleIds.has(e.source) && visibleIds.has(e.target) && isBase(graph, e.target)).length : 0),
-    [hideBase, focusMode, graph.edges, visibleIds],
+    () => (hideBase && !focusMode ? graph.edges.filter((e) => visibleIds.has(e.source) && visibleIds.has(e.target)).length - layoutLinks.length : 0),
+    [hideBase, focusMode, graph.edges, visibleIds, layoutLinks],
   )
 
   const toggleDir = () => {
