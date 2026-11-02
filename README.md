@@ -95,10 +95,13 @@ Id модуля — `<repo>/<name>` (например `back/auth`, `front/pages/
 | `lore sync [-m msg]` | commit + pull --rebase + push context-репы |
 | `lore ingest [repo] [--since дата_или_sha] [--dry-run]` | новые коммиты code-реп → черновики записей (`draft,ingested`); маркер в `.lore-state/ingest.toml` (коммитится) |
 | `lore stale [--json]` | модули, чей код менялся после обновления их doc (`updated:` во frontmatter) |
+| `lore refresh [модуль] [-n 3]` | для устаревших модулей печатает текущий doc, коммиты и ограниченный diff с даты `updated` и инструкцию агенту: предложить правку и записать её через `lore module set` только после согласия человека; сам lore ничего не пишет и не вызывает LLM или сеть |
+| `lore impact [--staged] [--base <ref>] [пути…] [-n 15] [--json]` | что задевает изменение (по умолчанию рабочее дерево git-репы в текущей папке): модули, зависимые модули через репы (ближние первыми), записи лога и прошлые фиксы, устаревшие docs, открытые риски. Пути без флагов считаются изменёнными, с `--staged` / `--base` — сужают diff |
 | `lore dead [-m модуль] [--json]` | мёртвый код в JS/TS-репах: файлы, недостижимые по импортам от точек входа, и экспорты, которые никто не импортирует |
 | `lore doctor [--json]` | проверка базы: битый frontmatter, неизвестные модули, висячие `depends_on`, дубли коммитов…; exit 1 при ошибках |
-| `lore install [--claude] [--codex] [--hooks]` | поставить интеграции для агентов; `--hooks` — Stop-хук Claude Code |
+| `lore install [--claude] [--codex] [--hooks]` | поставить интеграции для агентов; `--hooks` — хуки Claude Code (Stop и SessionStart) |
 | `lore hook stop` | вызывается хуком: если в репе есть незаписанная работа, просит агента сделать `lore log` |
+| `lore hook session-start` | вызывается хуком: короткий контекст сессии (проект, репы, как получить контекст задачи, обязанность логировать, открытые critical-риски), до ~500 токенов; при любой проблеме молчит и завершается с кодом 0 |
 
 Виды записей: `fix`, `feature`, `refactor`, `decision`, `incident`, `note`.
 
@@ -122,8 +125,8 @@ Id модуля — `<repo>/<name>` (например `back/auth`, `front/pages/
 
 **Claude Code.** `lore install --claude` кладёт skill в `~/.claude/skills/lore/SKILL.md`: агент
 сам вызывает `lore tell --for "<задача>"` в начале задачи и `lore log` после каждого изменения.
-`lore install --hooks` добавляет Stop-хук: если агент закончил, а работа не записана, хук вернёт его
-записать лог. MCP по желанию:
+`lore install --hooks` добавляет два хука: SessionStart даёт каждой сессии короткую карту проекта, даже если
+агент не открыл skill; Stop возвращает агента записать лог, если работа не записана. MCP по желанию:
 
 ```sh
 claude mcp add lore --scope user -- lore mcp
@@ -139,7 +142,7 @@ args = ["mcp"]
 
 MCP-инструменты: `lore_brief` (с `task` / `files` / `budget`), `lore_which`, `lore_list_modules`,
 `lore_get_module`, `lore_search`, `lore_recent_changes`, `lore_log_change`, `lore_upsert_module`,
-`lore_doctor`, `lore_stale`, `lore_dead`. Имя агента в записях берётся из
+`lore_doctor`, `lore_stale`, `lore_dead`, `lore_impact`, `lore_refresh`. Имя агента в записях берётся из
 `--agent` или `LORE_AGENT`, автор — из `git config user.name` context-репы.
 
 ## Разработка

@@ -1,9 +1,10 @@
-//! Keeping the knowledge base fresh: `lore ingest`, `lore stale`, `lore dead`, `lore doctor`.
+//! Keeping the knowledge base fresh: `lore ingest`, `lore stale`, `lore refresh`, `lore impact`,
+//! `lore dead`, `lore doctor`.
 
 use crate::context;
 use anyhow::{bail, Result};
 use lorebard_core::ingest::{self, Options};
-use lorebard_core::{deadcode, health, stale, Workspace};
+use lorebard_core::{deadcode, health, impact, refresh, stale, Workspace};
 
 pub fn ingest(
     project: Option<&str>,
@@ -91,6 +92,23 @@ pub fn stale_cmd(project: Option<&str>, json: bool) -> Result<()> {
     } else {
         print!("{}", stale_report(&ws)?);
     }
+    Ok(())
+}
+
+pub fn impact_cmd(project: Option<&str>, opts: &impact::Options, json: bool) -> Result<()> {
+    let ws = context::open(project)?;
+    let report = impact::analyze(&ws, &std::env::current_dir()?, opts)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print!("{}", report.render());
+    }
+    Ok(())
+}
+
+pub fn refresh_cmd(project: Option<&str>, module: Option<&str>, limit: usize) -> Result<()> {
+    let ws = context::open(project)?;
+    print!("{}", refresh::plan(&ws, module, limit)?.render(&ws.root)?);
     Ok(())
 }
 

@@ -36,6 +36,14 @@ pub fn rel_slash(path: &Path, base: &Path) -> String {
     path.strip_prefix(base).unwrap_or(path).to_string_lossy().replace('\\', "/")
 }
 
+/// `s` limited to `max` chars, with an ellipsis when it had to be cut.
+pub fn clip(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max.saturating_sub(1)) {
+        Some((cut, _)) if s.chars().count() > max => format!("{}…", s[..cut].trim_end()),
+        _ => s.to_string(),
+    }
+}
+
 pub fn first_heading(body: &str) -> Option<String> {
     body.lines().find_map(|l| l.strip_prefix("# ")).map(|s| s.trim().to_string())
 }

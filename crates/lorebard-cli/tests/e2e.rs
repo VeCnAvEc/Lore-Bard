@@ -284,6 +284,306 @@ fn mcp_stdio_server() {
     assert_eq!(resps.last().unwrap()["error"]["code"], -32700);
 }
 
+/// A dated git command: the date decides whether a commit is newer than a module doc.
+fn git(dir: &Path, date: &str, args: &[&str]) {
+    let out = Command::new("git")
+        .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_AUTHOR_DATE", date)
+        .env("GIT_COMMITTER_DATE", date)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+const LATER: &str = "2099-01-01T00:00:00Z";
+
+/// `demo` with `back/api → back/core` under git, and `front/app → back/api` in a second repo.
+fn linked_project(env: &Env) -> PathBuf {
+    env.project();
+    let back = env.path("demo-back");
+    git(&back, "2020-01-01T00:00:00Z", &["init", "-q"]);
+    git(&back, "2020-01-01T00:00:00Z", &["add", "."]);
+    git(&back, "2020-01-01T00:00:00Z", &["commit", "-qm", "init"]);
+    env.ok(&["-p", "demo", "scan"]);
+    let front = env.path("demo-front");
+    std::fs::create_dir_all(front.join("src")).unwrap();
+    env.ok(&["-p", "demo", "repo", "add", "front", "--path", front.to_str().unwrap()]);
+    env.ok(&[
+        "-p",
+        "demo",
+        "module",
+        "set",
+        "front/app",
+        "--repo",
+        "front",
+        "--paths",
+        "src",
+        "--depends-on",
+        "back/api",
+    ]);
+    back
+}
+
+fn stdout(out: Output) -> String {
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn impact_of_a_change() {
+    let env = Env::new();
+    let back = linked_project(&env);
+    let lib = back.join("crates/core/src/lib.rs");
+    std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+    std::fs::write(&lib, "pub fn a() {}\n").unwrap();
+    std::fs::write(back.join("notes.txt"), "x").unwrap();
+    env.ok(&[
+        "-p",
+        "demo",
+        "log",
+        "--kind",
+        "incident",
+        "--title",
+        "Core fell over",
+        "-m",
+        "back/core",
+        "--reason",
+        "Race in the cache",
+    ]);
+    std::fs::create_dir_all(env.path("demo-context/risks")).unwrap();
+    for (name, status, module) in
+        [("open", "open", "back/core"), ("gone", "fixed", "back/core"), ("far", "open", "x/y")]
+    {
+        std::fs::write(
+            env.path(&format!("demo-context/risks/{name}.md")),
+            format!("---\ntitle: Risk {name}\nseverity: high\nstatus: {status}\nmodules:\n- {module}\n---\n"),
+        )
+        .unwrap();
+    }
+
+    let v: Value = serde_json::from_str(&stdout(env.run_in(&back, &["impact", "--json"]))).unwrap();
+    assert_eq!(v["source"], "working tree");
+    assert_eq!(v["repo"], "back");
+    assert_eq!(v["modules"][0]["id"], "back/core");
+    assert_eq!(v["modules"][0]["files"], json!(["crates/core/src/lib.rs"]));
+    assert_eq!(v["unowned"], json!(["notes.txt"]));
+    let deps: Vec<(&str, u64, &str)> = v["dependents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| (d["id"].as_str().unwrap(), d["distance"].as_u64().unwrap(), d["via"].as_str().unwrap()))
+        .collect();
+    assert_eq!(deps, vec![("back/api", 1, "back/core"), ("front/app", 2, "back/api")], "crosses repos");
+    assert_eq!(v["recent"][0]["reason"], "Race in the cache");
+    let risks: Vec<&str> = v["risks"].as_array().unwrap().iter().map(|r| r["title"].as_str().unwrap()).collect();
+    assert_eq!(risks, vec!["Risk open"]);
+
+    let text = stdout(env.run_in(&back, &["impact"]));
+    for s in ["## Touched modules", "## Dependents (1 direct, 1 transitive)", "`front/app` (2 hops", "Core fell over"] {
+        assert!(text.contains(s), "missing `{s}` in\n{text}");
+    }
+    let limited: Value = serde_json::from_str(&stdout(env.run_in(&back, &["impact", "-n", "1", "--json"]))).unwrap();
+    assert_eq!(limited["dependents"].as_array().unwrap().len(), 1);
+    assert_eq!(limited["dependents_total"], 2);
+
+    // Nothing staged yet; then only the staged file counts.
+    assert!(stdout(env.run_in(&back, &["impact", "--staged"])).contains("Nothing changed"));
+    git(&back, LATER, &["add", "crates/core/src/lib.rs"]);
+    let staged: Value = serde_json::from_str(&stdout(env.run_in(&back, &["impact", "--staged", "--json"]))).unwrap();
+    assert_eq!(staged["modules"].as_array().unwrap().len(), 1);
+    assert_eq!(staged["unowned"], json!([]));
+
+    // A branch against its base, also from a subdirectory; explicit paths need no diff.
+    git(&back, LATER, &["branch", "base"]);
+    git(&back, LATER, &["commit", "-qm", "core change"]);
+    let sub = back.join("crates/api");
+    let v: Value = serde_json::from_str(&stdout(env.run_in(&sub, &["impact", "--base", "base", "--json"]))).unwrap();
+    assert_eq!(v["source"], "base...HEAD");
+    assert_eq!(v["modules"][0]["id"], "back/core");
+    assert_eq!(v["stale"][0]["id"], "back/core", "the commit is newer than the doc");
+    assert!(!env.run_in(&back, &["impact", "--base", "no-such-ref"]).status.success());
+    assert!(!env.run_in(&back, &["impact", "--base", "--output=x"]).status.success());
+    let v: Value = serde_json::from_str(&stdout(env.run_in(&back, &["impact", "crates/api", "--json"]))).unwrap();
+    assert_eq!(v["modules"][0]["id"], "back/api", "a directory stands for the files in it");
+
+    // Not a git repo: an error, not a panic.
+    let plain = env.path("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    assert!(!env.run_in(&plain, &["-p", "demo", "impact"]).status.success());
+}
+
+#[test]
+fn refresh_gives_material_and_writes_nothing() {
+    let env = Env::new();
+    let back = linked_project(&env);
+    assert!(env.ok(&["-p", "demo", "refresh"]).contains("No stale modules"));
+    assert!(env.ok(&["-p", "demo", "refresh", "back/core"]).contains("up to date"));
+    env.fails(&["-p", "demo", "refresh", "back/ghost"]);
+
+    let lib = back.join("crates/core/src/lib.rs");
+    std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+    let big: String = (0..4000).map(|i| format!("pub fn f{i}() {{}}\n")).collect();
+    std::fs::write(&lib, big).unwrap();
+    git(&back, "2021-01-01T00:00:00Z", &["add", "."]);
+    git(&back, "2021-01-01T00:00:00Z", &["commit", "-qm", "grow the core"]);
+    // Backdate the doc so the 2021 commit is newer, and `module set` can bring it past that.
+    let doc = env.path("demo-context/modules/back/core.md");
+    let text = std::fs::read_to_string(&doc).unwrap();
+    let dated: String =
+        text.lines()
+            .map(|l| {
+                if l.starts_with("updated:") {
+                    "updated: 2020-06-01T00:00:00Z\n".to_string()
+                } else {
+                    format!("{l}\n")
+                }
+            })
+            .collect();
+    std::fs::write(&doc, dated).unwrap();
+    let before = std::fs::read_to_string(&doc).unwrap();
+
+    let out = env.ok(&["-p", "demo", "refresh"]);
+    for s in [
+        "## `back/core`",
+        "wait",
+        "explicitly accepts",
+        "grow the core",
+        "+pub fn f0()",
+        "diff shortened here",
+        "### Files",
+        "crates/core/src/lib.rs",
+    ] {
+        assert!(out.contains(s), "missing `{s}` in\n{}", &out[..out.len().min(3000)]);
+    }
+    assert!(!out.contains("pub fn f3999()"), "the diff is bounded");
+    assert!(out.chars().count() < 16_000, "{}", out.chars().count());
+    assert_eq!(std::fs::read_to_string(&doc).unwrap(), before, "refresh writes nothing");
+
+    // The path the instructions give for "the doc is still right" clears it.
+    env.ok(&["-p", "demo", "module", "set", "back/core"]);
+    assert!(env.ok(&["-p", "demo", "refresh", "back/core"]).contains("up to date"));
+}
+
+#[test]
+fn session_start_hook_output() {
+    let env = Env::new();
+    let back = linked_project(&env);
+    let hook = |input: &str, cwd: &Path| -> Output {
+        let mut child = env
+            .cmd(cwd, &["hook", "session-start"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let cwd_json = |p: &Path| json!({"cwd": p, "hook_event_name": "SessionStart", "source": "startup"}).to_string();
+    let context = |input: &str, cwd: &Path| -> String {
+        let v: Value = serde_json::from_str(&stdout(hook(input, cwd))).unwrap();
+        assert_eq!(v["hookSpecificOutput"]["hookEventName"], "SessionStart");
+        v["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_string()
+    };
+    let unrelated = env.path("unrelated");
+    std::fs::create_dir_all(&unrelated).unwrap();
+
+    let text = context(&cwd_json(&back), &unrelated);
+    for s in ["Project `demo`", "Repos: back, front", "Current repo: `back`", "lore tell --for", "must record it"] {
+        assert!(text.contains(s), "missing `{s}` in\n{text}");
+    }
+    assert!(!text.contains("critical"), "no risks, no section");
+
+    // Silent success on anything unusable.
+    for input in [cwd_json(&unrelated).as_str(), "not json", "", "{\"cwd\": 5}"] {
+        let out = hook(input, &unrelated);
+        assert!(out.status.success(), "input {input:?}");
+        assert!(out.stdout.is_empty(), "input {input:?}: {}", String::from_utf8_lossy(&out.stdout));
+    }
+    let ctx = env.path("demo-context/lore.toml");
+    let manifest = std::fs::read_to_string(&ctx).unwrap();
+    std::fs::write(&ctx, "not = [valid").unwrap();
+    let out = hook(&cwd_json(&back), &unrelated);
+    assert!(out.status.success() && out.stdout.is_empty(), "broken manifest");
+    std::fs::write(&ctx, &manifest).unwrap();
+
+    // Critical open risks show, the current repo's first; the size stays bounded regardless.
+    std::fs::create_dir_all(env.path("demo-context/risks")).unwrap();
+    let long = "Очень длинное описание риска ".repeat(20);
+    for i in 0..40 {
+        let module = if i == 39 { "back/core" } else { "front/app" };
+        std::fs::write(
+            env.path(&format!("demo-context/risks/r{i}.md")),
+            format!("---\ntitle: R{i} {long}\nseverity: critical\nstatus: open\nmodules:\n- {module}\n---\n"),
+        )
+        .unwrap();
+    }
+    std::fs::write(env.path("demo-context/risks/calm.md"), "---\ntitle: Calm\nseverity: low\nstatus: open\n---\n")
+        .unwrap();
+    let text = context(&cwd_json(&back), &unrelated);
+    assert!(text.contains("Open critical risks (40)"), "{text}");
+    assert!(text.contains("- R39 "), "current repo first: {text}");
+    assert!(!text.contains("Calm"));
+    let repos: String =
+        (0..200).map(|i| format!("[[repos]]\nname = \"repo-{i}\"\ndescription = \"{}\"\n", "d".repeat(500))).collect();
+    std::fs::write(&ctx, format!("{manifest}\n{repos}")).unwrap();
+    let text = context(&cwd_json(&back), &unrelated);
+    let tokens = lorebard_core::focus::estimate_tokens(&text);
+    assert!(tokens <= 500, "{tokens} tokens:\n{text}");
+}
+
+#[test]
+fn install_hooks_uses_the_given_dir() {
+    let env = Env::new();
+    let dir = env.path("claude");
+    let flag = dir.to_str().unwrap();
+    assert!(env.ok(&["install", "--hooks", "--claude-dir", flag]).contains("(added)"));
+    assert!(env.ok(&["install", "--hooks", "--claude-dir", flag]).contains("already present"));
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(v["hooks"]["SessionStart"][0]["hooks"][0]["command"], "lore hook session-start");
+    assert_eq!(v["hooks"]["Stop"][0]["hooks"][0]["command"], "lore hook stop");
+}
+
+#[test]
+fn mcp_impact_and_refresh() {
+    let env = Env::new();
+    let _back = linked_project(&env);
+    let call = |id: u32, name: &str, args: Value| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}});
+    let resps = mcp(
+        &env,
+        &[
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+            call(2, "lore_impact", json!({"paths": [env.path("demo-back/crates/core/Cargo.toml")]})),
+            call(3, "lore_refresh", json!({})),
+        ],
+    );
+    let tools: Vec<&str> =
+        resps[0]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert!(tools.contains(&"lore_impact") && tools.contains(&"lore_refresh"), "{tools:?}");
+    assert!(text(&resps[1]).contains("`back/api` (direct"), "{}", text(&resps[1]));
+    assert!(text(&resps[2]).contains("No stale modules"), "{}", text(&resps[2]));
+}
+
+#[test]
+fn session_start_hook_does_not_wait_for_a_stdin_that_stays_open() {
+    let env = Env::new();
+    let mut child = env
+        .cmd(env.tmp.path(), &["hook", "session-start"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let held_open = child.stdin.take();
+    let started = std::time::Instant::now();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    drop(held_open);
+}
+
 #[test]
 fn dead_code_report() {
     let env = Env::new();

@@ -1,16 +1,21 @@
 //! Claude Code hooks. `lore hook stop` blocks the agent from finishing while the repo
 //! it worked in has changes the log does not cover. It never fails: any problem
-//! (no project, no git, bad input) means "let the agent stop".
+//! (no project, no git, bad input) means "let the agent stop". `lore hook session-start` gives
+//! every session a small map of the project, so nobody has to remember the skill.
 
 use crate::context;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
+use lorebard_core::focus::estimate_tokens;
+use lorebard_core::impact;
 use lorebard_core::ingest::{self, Unlogged};
 use lorebard_core::registry::Registry;
+use lorebard_core::util::clip;
 use lorebard_core::Workspace;
 use serde_json::{json, Value};
-use std::io::Read;
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub fn stop(project: Option<&str>) {
     if let Ok(Some(reason)) = check_stop(project) {
@@ -65,4 +70,109 @@ fn reason(u: &Unlogged) -> String {
         u.repo,
         what.join(", ")
     )
+}
+
+/// Hard ceiling of the session context, whatever the project contains.
+const MAX_CONTEXT_TOKENS: usize = 500;
+const MAX_REPOS: usize = 8;
+const MAX_RISKS: usize = 3;
+const MAX_INPUT: u64 = 1 << 20;
+const STDIN_WAIT: Duration = Duration::from_secs(2);
+
+const HOW_TO_START: &str =
+    "Before working on a task, run `lore tell --for \"<the user's request>\"` (MCP: `lore_brief` \
+with `task`): it gives the relevant modules, their neighbours and past changes. `lore which <path>` names a file's \
+module; `lore impact` shows what a change affects.\n";
+const HOW_TO_LOG: &str =
+    "After each completed change you must record it: `lore log --kind <fix|feature|refactor|decision> \
+--title \"...\" -m <module ids> --request \"<user's request>\" --reason \"<why>\" --changes \"<what, where>\" --agent \
+claude-code` (MCP: `lore_log_change`).\n";
+
+/// SessionStart hook. Never fails or blocks: any problem means no output and exit 0.
+pub fn session_start(project: Option<&str>) {
+    let text = std::panic::catch_unwind(|| session_context(project).ok().flatten());
+    if let Ok(Some(text)) = text {
+        let out = json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}});
+        let _ = writeln!(std::io::stdout(), "{out}");
+    }
+}
+
+/// The hook JSON from stdin; `{}` if there is none (a terminal, or a writer that hangs).
+fn hook_input() -> Value {
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        return json!({});
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut input = String::new();
+        let _ = stdin.lock().take(MAX_INPUT).read_to_string(&mut input);
+        let _ = tx.send(input);
+    });
+    rx.recv_timeout(STDIN_WAIT).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(json!({}))
+}
+
+fn session_context(project: Option<&str>) -> Result<Option<String>> {
+    let input = hook_input();
+    let cwd = match input["cwd"].as_str() {
+        Some(c) => PathBuf::from(c),
+        None => std::env::current_dir()?,
+    };
+    let Some(root) = resolve(project, &cwd) else { return Ok(None) };
+    let ws = Workspace::open(&root)?;
+    let repo = ws.repo_for_dir(&cwd);
+    Ok(Some(context_text(&ws, repo.as_deref())))
+}
+
+fn repos_line(ws: &Workspace) -> String {
+    let repos = &ws.manifest.repos;
+    let names: Vec<String> = repos
+        .iter()
+        .take(MAX_REPOS)
+        .map(|r| match r.description.as_str() {
+            "" => clip(&r.name, 30),
+            d => format!("{} ({})", clip(&r.name, 30), clip(d, 40)),
+        })
+        .collect();
+    let more = repos.len().saturating_sub(MAX_REPOS);
+    let more = if more > 0 { format!(" (+{more} more)") } else { String::new() };
+    format!("Repos: {}{more}.\n", clip(&names.join(", "), 300))
+}
+
+fn risks_text(ws: &Workspace, repo: Option<&str>) -> String {
+    let mut critical: Vec<_> = impact::open_risks(ws).into_iter().filter(|r| r.severity == "critical").collect();
+    if critical.is_empty() {
+        return String::new();
+    }
+    if let Some(repo) = repo {
+        let prefix = format!("{repo}/");
+        critical.sort_by_key(|r| !r.modules.iter().any(|m| m.starts_with(&prefix)));
+    }
+    let mut out = format!("Open critical risks ({}):\n", critical.len());
+    for r in critical.iter().take(MAX_RISKS) {
+        let on = r.modules.first().map(|m| format!(" [{}]", clip(m, 40))).unwrap_or_default();
+        out += &format!("- {}{on}\n", clip(&r.title, 90));
+    }
+    out
+}
+
+/// Each part is capped on its own, so the total cannot grow with the project.
+fn context_text(ws: &Workspace, repo: Option<&str>) -> String {
+    let p = &ws.manifest.project;
+    let mut out = format!("Lore Bard project memory is active. Project `{}`", clip(&p.name, 60));
+    if !p.description.is_empty() {
+        out += &format!(" — {}", clip(&p.description, 120));
+    }
+    out += &format!(". Context repo: {}\n", clip(&ws.root.display().to_string(), 200));
+    out += &repos_line(ws);
+    if let Some(r) = repo {
+        out += &format!("Current repo: `{}`.\n", clip(r, 30));
+    }
+    out += HOW_TO_START;
+    out += HOW_TO_LOG;
+    let risks = risks_text(ws, repo);
+    if estimate_tokens(&out) + estimate_tokens(&risks) <= MAX_CONTEXT_TOKENS {
+        out += &risks;
+    }
+    out
 }

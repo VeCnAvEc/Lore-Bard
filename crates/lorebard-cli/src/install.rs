@@ -58,6 +58,16 @@ A good module doc has: Purpose, Key files, How it works, Gotchas. Keep it short 
 ## 4. Keep it from going stale
 
 - `lore stale` — modules whose code changed after their doc; refresh those docs you touched.
+- `lore refresh [module]` — for a stale module, prints the doc, the commits and the diff since it was
+  updated. Draft the update and show it to the human; save it with `lore module set` only after they
+  accept. lore never edits docs by itself.
+- `lore impact [--staged] [--base <ref>] [paths]` — before a commit or review: modules a change
+  touches, their dependents across repos, past fixes there, stale docs and open risks.
+- `lore refresh [module]` — for a stale module, prints the doc, the commits and the diff since it was
+  updated. Draft the update and show it to the human; save it with `lore module set` only after they
+  accept. lore never edits docs by itself.
+- `lore impact [--staged] [--base <ref>] [paths]` — before a commit or review: modules a change
+  touches, their dependents across repos, past fixes there, stale docs and open risks.
 - `lore ingest [repo]` — turns commits nobody logged into draft entries (tags `draft,ingested`);
   `--dry-run` first. Fill in the `## Request` / `## Reason` of drafts you know about.
 - `lore doctor` — health report (unknown module ids, missing dependencies, broken frontmatter, ...).
@@ -97,27 +107,38 @@ pub fn claude_dir(explicit: Option<&Path>) -> Result<PathBuf> {
 }
 
 pub const STOP_HOOK: &str = "lore hook stop";
+pub const SESSION_START_HOOK: &str = "lore hook session-start";
 
-/// Adds the lore Stop hook to Claude Code settings unless it is already there.
+/// Adds a command hook for `event` to Claude Code settings unless it is already there.
 /// Returns whether anything changed.
-pub fn merge_stop_hook(settings: &mut Value) -> Result<bool> {
+fn merge_hook(settings: &mut Value, event: &str, command: &str) -> Result<bool> {
     let root = settings.as_object_mut().context("settings.json is not a JSON object")?;
     let hooks = root.entry("hooks").or_insert_with(|| json!({}));
     let hooks = hooks.as_object_mut().context("`hooks` is not an object")?;
-    let stop = hooks.entry("Stop").or_insert_with(|| json!([]));
-    let stop = stop.as_array_mut().context("`hooks.Stop` is not an array")?;
-    let present = stop.iter().any(|group| {
+    let groups = hooks.entry(event).or_insert_with(|| json!([]));
+    let groups = groups.as_array_mut().with_context(|| format!("`hooks.{event}` is not an array"))?;
+    let present = groups.iter().any(|group| {
         group["hooks"]
             .as_array()
-            .is_some_and(|hs| hs.iter().any(|h| h["command"].as_str().map(str::trim) == Some(STOP_HOOK)))
+            .is_some_and(|hs| hs.iter().any(|h| h["command"].as_str().map(str::trim) == Some(command)))
     });
     if !present {
-        stop.push(json!({"hooks": [{"type": "command", "command": STOP_HOOK}]}));
+        groups.push(json!({"hooks": [{"type": "command", "command": command}]}));
     }
     Ok(!present)
 }
 
-/// Installs the Stop hook into `<dir>/settings.json`, keeping everything else intact.
+/// Adds the lore Stop hook to Claude Code settings unless it is already there.
+pub fn merge_stop_hook(settings: &mut Value) -> Result<bool> {
+    merge_hook(settings, "Stop", STOP_HOOK)
+}
+
+/// Adds the lore SessionStart hook; no matcher, so it runs on every session source.
+pub fn merge_session_start_hook(settings: &mut Value) -> Result<bool> {
+    merge_hook(settings, "SessionStart", SESSION_START_HOOK)
+}
+
+/// Installs the lore hooks into `<dir>/settings.json`, keeping everything else intact.
 pub fn hooks(dir: &Path) -> Result<(PathBuf, bool)> {
     let path = dir.join("settings.json");
     let mut settings: Value = match std::fs::read_to_string(&path) {
@@ -126,7 +147,9 @@ pub fn hooks(dir: &Path) -> Result<(PathBuf, bool)> {
         }
         _ => json!({}),
     };
-    let changed = merge_stop_hook(&mut settings)?;
+    let stop = merge_stop_hook(&mut settings)?;
+    let session_start = merge_session_start_hook(&mut settings)?;
+    let changed = stop || session_start;
     if changed {
         std::fs::create_dir_all(dir)?;
         std::fs::write(&path, serde_json::to_string_pretty(&settings)? + "\n")?;
@@ -184,7 +207,43 @@ mod tests {
         let fresh = dir.join("fresh");
         assert!(hooks(&fresh).unwrap().1);
         let v: Value = serde_json::from_str(&std::fs::read_to_string(fresh.join("settings.json")).unwrap()).unwrap();
-        assert_eq!(v, json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": STOP_HOOK}]}]}}));
+        assert_eq!(
+            v,
+            json!({"hooks": {
+                "Stop": [{"hooks": [{"type": "command", "command": STOP_HOOK}]}],
+                "SessionStart": [{"hooks": [{"type": "command", "command": SESSION_START_HOOK}]}]
+            }})
+        );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn session_start_hook_merge_is_idempotent_and_preserving() {
+        let dir = tempfile::tempdir().unwrap();
+        // An install from before this hook existed, next to someone else's SessionStart hook.
+        let existing = json!({
+            "theme": "dark",
+            "hooks": {
+                "Stop": [{"hooks": [{"type": "command", "command": STOP_HOOK}]}],
+                "SessionStart": [{"matcher": "startup", "hooks": [{"type": "command", "command": "echo hi"}]}]
+            }
+        });
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, existing.to_string()).unwrap();
+        assert!(hooks(dir.path()).unwrap().1, "the missing hook is added");
+        assert!(!hooks(dir.path()).unwrap().1, "second install changes nothing");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(v["theme"], "dark");
+        assert_eq!(v["hooks"]["Stop"], existing["hooks"]["Stop"], "not added twice");
+        let start = v["hooks"]["SessionStart"].as_array().unwrap();
+        assert_eq!(start.len(), 2);
+        assert_eq!(start[0], existing["hooks"]["SessionStart"][0]);
+        assert_eq!(start[1]["hooks"][0]["command"], SESSION_START_HOOK);
+    }
+
+    #[test]
+    fn hooks_refuse_settings_of_the_wrong_shape() {
+        let mut bad = json!({"hooks": {"SessionStart": "nope"}});
+        assert!(merge_session_start_hook(&mut bad).is_err());
     }
 }

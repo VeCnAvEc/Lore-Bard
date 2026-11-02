@@ -4,8 +4,8 @@ use crate::context;
 use anyhow::{Context, Result};
 use lorebard_core::brief::{self, BriefOptions};
 use lorebard_core::focus::{self, FocusOptions};
-use lorebard_core::frontmatter;
 use lorebard_core::model::{ModulePatch, NewEntry};
+use lorebard_core::{frontmatter, impact, refresh};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -105,6 +105,24 @@ fn tools() -> Value {
             "name": "lore_stale",
             "description": "Modules whose code changed after their doc was last updated, with the newest commit. Refresh the docs of modules you touched.",
             "inputSchema": {"type": "object", "properties": {}}
+        },
+        {
+            "name": "lore_impact",
+            "description": "What a change affects: touched modules, their dependents across repos (nearest first), recent log entries and past fixes there, stale docs and open risks. Default: the working tree of the git repo at the server's cwd. Use before a commit or a review.",
+            "inputSchema": {"type": "object", "properties": {
+                "staged": {"type": "boolean", "description": "Only what is staged for commit"},
+                "base": {"type": "string", "description": "Compare the branch with this ref (<ref>...HEAD)"},
+                "paths": {"type": "array", "items": {"type": "string"}, "description": "Alone: treat these as changed. With staged or base: limit the diff to them"},
+                "limit": {"type": "integer", "description": "Max dependents listed (default 15)"}
+            }}
+        },
+        {
+            "name": "lore_refresh",
+            "description": "For stale modules: the current doc, the commits and a bounded diff since it was updated, with instructions. Draft the update and show it to the human; save it with lore_upsert_module only after they explicitly accept.",
+            "inputSchema": {"type": "object", "properties": {
+                "module": {"type": "string", "description": "Only this module id (default: the most outdated ones)"},
+                "limit": {"type": "integer", "description": "Max modules shown in full (default 3)"}
+            }}
         },
         {
             "name": "lore_dead",
@@ -237,6 +255,19 @@ fn call_tool(name: &str, args: &Value, project: Option<&str>) -> Result<String> 
         }
         "lore_doctor" => Ok(lorebard_core::health::run(&ws)?.render(50)),
         "lore_stale" => crate::maint::stale_report(&ws),
+        "lore_impact" => {
+            let opts = impact::Options {
+                staged: args.get("staged").and_then(|v| v.as_bool()).unwrap_or(false),
+                base: str_arg(args, "base").map(String::from),
+                paths: list_arg(args, "paths"),
+                limit: args.get("limit").and_then(|v| v.as_u64()).map(|v| v as usize),
+            };
+            Ok(impact::analyze(&ws, &std::env::current_dir()?, &opts)?.render())
+        }
+        "lore_refresh" => {
+            refresh::plan(&ws, str_arg(args, "module"), usize_arg(args, "limit", refresh::DEFAULT_LIMIT))?
+                .render(&ws.root)
+        }
         "lore_dead" => crate::maint::dead_report(&ws, str_arg(args, "module")),
         _ => anyhow::bail!("unknown tool `{name}`"),
     }

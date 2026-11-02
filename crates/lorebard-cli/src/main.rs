@@ -15,7 +15,7 @@ use lorebard_core::config::RepoSpec;
 use lorebard_core::focus::{self, FocusOptions};
 use lorebard_core::model::{ModulePatch, NewEntry};
 use lorebard_core::registry::Registry;
-use lorebard_core::{frontmatter, graph, scan, Workspace};
+use lorebard_core::{frontmatter, graph, impact, scan, Workspace};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -131,13 +131,13 @@ enum Cmd {
         #[arg(short, long)]
         message: Option<String>,
     },
-    /// Install agent integrations (Claude Code skill, Codex AGENTS.md, Claude Code Stop hook)
+    /// Install agent integrations (Claude Code skill, Codex AGENTS.md, Claude Code hooks)
     Install {
         #[arg(long)]
         claude: bool,
         #[arg(long)]
         codex: bool,
-        /// Add the `lore hook stop` Stop hook to Claude Code settings.json
+        /// Add the lore Stop and SessionStart hooks to Claude Code settings.json
         #[arg(long)]
         hooks: bool,
         /// Claude Code config dir (default: ~/.claude)
@@ -161,6 +161,30 @@ enum Cmd {
     Stale {
         #[arg(long)]
         json: bool,
+    },
+    /// Show what a change affects: modules, dependents across repos, past fixes, stale docs, risks
+    Impact {
+        /// Only what is staged for commit
+        #[arg(long, conflicts_with = "base")]
+        staged: bool,
+        /// Compare the branch with this ref (`<ref>...HEAD`)
+        #[arg(long, value_name = "REF")]
+        base: Option<String>,
+        /// Alone: treat these as changed. With --staged or --base: limit the diff to them
+        paths: Vec<PathBuf>,
+        /// Max dependents listed
+        #[arg(short = 'n', long)]
+        limit: Option<usize>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print what an agent needs to refresh stale docs; the human accepts, `lore module set` writes
+    Refresh {
+        /// Only this module (default: the most outdated ones)
+        module: Option<String>,
+        /// Max modules shown in full
+        #[arg(short = 'n', long, default_value_t = lorebard_core::refresh::DEFAULT_LIMIT)]
+        limit: usize,
     },
     /// Find unused code in the linked JS/TS repos: unreachable files and exports nobody imports
     Dead {
@@ -186,6 +210,8 @@ enum Cmd {
 enum HookCmd {
     /// Stop hook: ask the agent to log unrecorded changes before finishing
     Stop,
+    /// SessionStart hook: give the session a small map of the project
+    SessionStart,
 }
 
 #[derive(Subcommand)]
@@ -412,10 +438,17 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Ingest { repo, since, limit, dry_run } => maint::ingest(project, repo, since, limit, dry_run),
         Cmd::Stale { json } => maint::stale_cmd(project, json),
+        Cmd::Impact { staged, base, paths, limit, json } => {
+            maint::impact_cmd(project, &impact::Options { staged, base, paths, limit }, json)
+        }
+        Cmd::Refresh { module, limit } => maint::refresh_cmd(project, module.as_deref(), limit),
         Cmd::Dead { module, json } => maint::dead_cmd(project, module.as_deref(), json),
         Cmd::Doctor { json } => maint::doctor(project, json),
-        Cmd::Hook { cmd: HookCmd::Stop } => {
-            hook::stop(project);
+        Cmd::Hook { cmd } => {
+            match cmd {
+                HookCmd::Stop => hook::stop(project),
+                HookCmd::SessionStart => hook::session_start(project),
+            }
             Ok(())
         }
         Cmd::Install { claude, codex, hooks, claude_dir } => {
@@ -424,7 +457,7 @@ fn run(cli: Cli) -> Result<()> {
             if hooks {
                 let (path, changed) = install::hooks(&claude_dir)?;
                 println!(
-                    "Claude Code Stop hook → {} ({})",
+                    "Claude Code hooks (Stop, SessionStart) → {} ({})",
                     path.display(),
                     if changed { "added" } else { "already present" }
                 );
