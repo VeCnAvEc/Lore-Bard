@@ -1,6 +1,9 @@
 use crate::config::{LocalConfig, Manifest, ProjectInfo, RepoSpec, LOCAL_FILE, MANIFEST};
 use crate::frontmatter;
-use crate::model::{Entry, EntryMeta, EntryPatch, Module, ModuleMeta, ModulePatch, NewEntry, SearchHit, ENTRY_KINDS};
+use crate::model::{
+    Entry, EntryMeta, EntryPatch, Module, ModuleMeta, ModulePatch, NewEntry, NewRisk, Risk, RiskFilter, RiskLocation,
+    RiskMeta, RiskStatus, SearchHit, ENTRY_KINDS,
+};
 use crate::util::{first_heading, normalize_module_id, rel_slash, slugify};
 use anyhow::{bail, Context, Result};
 use chrono::{SubsecRound, Utc};
@@ -22,6 +25,7 @@ Knowledge base of the **{name}** project, maintained with `lore` by people and A
 - `modules/<repo>/<module>.md` — what each module does, its files and dependencies
 - `log/YYYY/MM/*.md` — every fix / feature / decision: the request, the reason, the changes
 - `decisions/` — longer architecture notes
+- `risks/<id>.md` — verified problems in the code, shown to agents in focused briefs
 
 Run `lore serve` to browse the module graph, `lore brief` to onboard an agent.
 "#;
@@ -35,6 +39,7 @@ This repository is the knowledge base of the project, not its code.
   `lore_log_change` MCP tool): title, kind, modules, the user's request, the reason, the changes.
 - When you learn how a module works, update its doc with `lore module set` / `lore_upsert_module`.
 - Module ids are `<repo>/<name>`; `depends_on` may point to modules of other repos.
+- Record a verified problem with `lore risk add`; after fixing one, `lore risk set <id> --status fixed`.
 "#;
 
 fn write_if_missing(path: &Path, content: &str) -> Result<()> {
@@ -68,6 +73,33 @@ fn md_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
         .filter(|e| e.file_type().is_file())
         .map(|e| e.into_path())
         .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("md"))
+}
+
+/// `text` with the value of the frontmatter's top-level `status:` key replaced.
+fn replace_status(text: &str, status: RiskStatus) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut lines = text.split_inclusive('\n');
+    out.push_str(lines.next()?);
+    let mut done = false;
+    for line in lines.by_ref() {
+        if line.trim_end() == "---" {
+            out.push_str(line);
+            break;
+        }
+        match line.strip_prefix("status:").filter(|_| !done) {
+            Some(rest) => {
+                let value = rest.trim_start();
+                let gap = &rest[..rest.len() - value.len()];
+                let tail = value.find(char::is_whitespace).map_or("", |i| &value[i..]);
+                let gap = if gap.is_empty() { " " } else { gap };
+                out.push_str(&format!("status:{gap}{}{tail}", status.as_str()));
+                done = true;
+            }
+            None => out.push_str(line),
+        }
+    }
+    out.extend(lines);
+    done.then_some(out)
 }
 
 impl Workspace {
@@ -413,10 +445,164 @@ impl Workspace {
         Ok(entry)
     }
 
+    // ---- risks ----------------------------------------------------------
+
+    fn risks_dir(&self) -> PathBuf {
+        self.root.join("risks")
+    }
+
+    /// Risk files, without the `README.md` describing the format. No `risks/` dir means none.
+    pub fn risk_files(&self) -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = md_files(&self.risks_dir())
+            .filter(|p| !p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("readme.md")))
+            .collect();
+        files.sort();
+        files
+    }
+
+    pub fn load_risk(&self, path: &Path) -> Result<Risk> {
+        let text = std::fs::read_to_string(path)?;
+        let (fm, body) = frontmatter::split(&text).context("missing frontmatter")?;
+        let mut meta: RiskMeta = serde_yaml::from_str(fm).context("invalid frontmatter")?;
+        if meta.title.trim().is_empty() {
+            bail!("invalid frontmatter: title is empty");
+        }
+        if meta.id.is_empty() {
+            meta.id = path.file_stem().unwrap().to_string_lossy().into_owned();
+        }
+        let locations = meta.files.iter().map(|f| self.locate(f)).collect();
+        Ok(Risk { meta, body: body.trim_start().to_string(), file: rel_slash(path, &self.root), locations })
+    }
+
+    /// Resolves `repo-dir/path:line`. The leading segment is the checkout's directory name
+    /// (`nectra_back`) or the repo name (`back`).
+    fn locate(&self, spec: &str) -> RiskLocation {
+        let spec = spec.trim();
+        // `path:109` or `path:109-120`; a bare `C:/x` has no numeric suffix and stays whole.
+        let (path, line) = match spec.rsplit_once(':') {
+            Some((p, l)) => match l.split('-').next().unwrap_or(l).parse::<u32>() {
+                Ok(n) => (p, Some(n)),
+                Err(_) => (spec, None),
+            },
+            None => (spec, None),
+        };
+        let path = path.replace('\\', "/");
+        let (head, rest) = path.split_once('/').unwrap_or(("", &path));
+        let dir_name = |name: &str| {
+            let dir = self.repo_path(name)?;
+            Some(dir.file_name()?.to_string_lossy().into_owned())
+        };
+        let repos = &self.manifest.repos;
+        let repo = repos
+            .iter()
+            .find(|r| dir_name(&r.name).is_some_and(|d| d.eq_ignore_ascii_case(head)))
+            .or_else(|| repos.iter().find(|r| r.name == head));
+        let Some(repo) = repo else {
+            return RiskLocation { spec: spec.to_string(), repo: None, path: path.clone(), line, abs: None };
+        };
+        let abs = self
+            .repo_path(&repo.name)
+            .filter(|_| !rest.split('/').any(|s| s == ".."))
+            .map(|dir| dir.join(rest).to_string_lossy().replace('\\', "/"));
+        RiskLocation { spec: spec.to_string(), repo: Some(repo.name.clone()), path: rest.to_string(), line, abs }
+    }
+
+    /// All risks: open first, then most severe, then newest.
+    pub fn risks(&self) -> Result<Vec<Risk>> {
+        let mut out = Vec::new();
+        for path in self.risk_files() {
+            match self.load_risk(&path) {
+                Ok(r) => out.push(r),
+                Err(e) => eprintln!("lore: skipping {}: {e:#}", path.display()),
+            }
+        }
+        out.sort_by(|a, b| {
+            let key = |r: &'_ Risk| (r.meta.status, r.meta.severity);
+            key(a).cmp(&key(b)).then_with(|| b.meta.found.cmp(&a.meta.found)).then_with(|| a.meta.id.cmp(&b.meta.id))
+        });
+        Ok(out)
+    }
+
+    pub fn risks_filtered(&self, filter: &RiskFilter) -> Result<Vec<Risk>> {
+        let module = filter.module.as_deref().map(normalize_module_id).transpose()?;
+        let filter = RiskFilter { module, ..filter.clone() };
+        Ok(self.risks()?.into_iter().filter(|r| filter.matches(r)).collect())
+    }
+
+    /// The risk with this id (ids are looked up, never used as paths).
+    pub fn risk(&self, id: &str) -> Result<Option<Risk>> {
+        Ok(self.risks()?.into_iter().find(|r| r.meta.id == id))
+    }
+
+    pub fn add_risk(&self, new: NewRisk) -> Result<Risk> {
+        let title = new.title.trim();
+        if title.is_empty() {
+            bail!("risk title is required");
+        }
+        let mut modules = Vec::new();
+        for m in new.modules.iter().filter(|m| !m.trim().is_empty()) {
+            let id = normalize_module_id(m)?;
+            if self.module(&id)?.is_none() {
+                bail!("no module `{id}` — a risk on it would never reach a brief");
+            }
+            modules.push(id);
+        }
+        if modules.is_empty() {
+            bail!("a risk needs at least one module");
+        }
+        let existing: Vec<String> = self.risks()?.into_iter().map(|r| r.meta.id).collect();
+        let free = |id: &str| !existing.iter().any(|e| e == id) && !self.risks_dir().join(format!("{id}.md")).exists();
+        let id = match new.id.as_deref().map(str::trim).filter(|i| !i.is_empty()) {
+            Some(id) => {
+                let safe = !id.starts_with('.') && id.chars().all(|c| c.is_alphanumeric() || "-_.".contains(c));
+                if !safe {
+                    bail!("invalid risk id `{id}`: use letters, digits, `-`, `_`, `.`");
+                }
+                if !free(id) {
+                    bail!("risk `{id}` already exists");
+                }
+                id.to_string()
+            }
+            None => {
+                let base = Some(slugify(title)).filter(|s| !s.is_empty()).unwrap_or_else(|| "risk".into());
+                let mut id = base.clone();
+                let mut n = 2;
+                while !free(&id) {
+                    id = format!("{base}-{n}");
+                    n += 1;
+                }
+                id
+            }
+        };
+        let meta = RiskMeta {
+            id: id.clone(),
+            title: title.to_string(),
+            severity: new.severity,
+            status: RiskStatus::Open,
+            modules,
+            files: new.files.iter().map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).collect(),
+            found: new.found.unwrap_or_else(|| chrono::Local::now().date_naive()),
+        };
+        let path = self.risks_dir().join(format!("{id}.md"));
+        std::fs::create_dir_all(self.risks_dir())?;
+        std::fs::write(&path, frontmatter::render(&meta, &new.render_body())?)?;
+        self.load_risk(&path)
+    }
+
+    /// Changes the `status:` line in place, so comments, unknown keys and the body stay as written.
+    pub fn set_risk_status(&self, id: &str, status: RiskStatus) -> Result<Risk> {
+        let risk = self.risk(id)?.with_context(|| format!("no risk `{id}`"))?;
+        let path = self.root.join(&risk.file);
+        let text = std::fs::read_to_string(&path)?;
+        let updated = replace_status(&text, status).with_context(|| format!("no `status:` line in {}", risk.file))?;
+        std::fs::write(&path, updated)?;
+        self.load_risk(&path)
+    }
+
     // ---- search ---------------------------------------------------------
 
-    /// BM25 search over module docs and log entries (see [`crate::search`]).
+    /// BM25 search over module docs, log entries and risks (see [`crate::search`]).
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
-        Ok(crate::search::search(&self.modules()?, &self.entries()?, query, limit))
+        Ok(crate::search::search_all(&self.modules()?, &self.entries()?, &self.risks()?, query, limit))
     }
 }

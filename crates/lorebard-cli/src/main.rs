@@ -6,6 +6,7 @@ mod hook;
 mod install;
 mod maint;
 mod mcp;
+mod risk_cmd;
 mod serve;
 
 use anyhow::{bail, Context, Result};
@@ -193,6 +194,11 @@ enum Cmd {
         module: Option<String>,
         #[arg(long)]
         json: bool,
+    },
+    /// Verified problems in the code: list, show, add, change status
+    Risk {
+        #[command(subcommand)]
+        cmd: risk_cmd::RiskCmd,
     },
     /// Check the knowledge base for problems (exit code 1 on errors)
     Doctor {
@@ -443,6 +449,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Refresh { module, limit } => maint::refresh_cmd(project, module.as_deref(), limit),
         Cmd::Dead { module, json } => maint::dead_cmd(project, module.as_deref(), json),
+        Cmd::Risk { cmd } => risk_cmd::run(project, cmd),
         Cmd::Doctor { json } => maint::doctor(project, json),
         Cmd::Hook { cmd } => {
             match cmd {

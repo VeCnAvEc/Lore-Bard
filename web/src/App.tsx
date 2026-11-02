@@ -7,16 +7,18 @@ import ProjectSwitcher from './ProjectSwitcher'
 import { ToastProvider } from './Toasts'
 import Stats from './Stats'
 import DeadCode from './DeadCode'
+import Risks, { useRisks } from './Risks'
 import SyncIndicator from './SyncIndicator'
 import Bard from './Bard'
 import { THEME_LABEL, useTheme } from './theme'
 
-type Tab = 'graph' | 'timeline' | 'stats' | 'dead' | 'brief'
+type Tab = 'graph' | 'timeline' | 'stats' | 'dead' | 'risks' | 'brief'
 const TAB_LABELS: Record<Tab, string> = {
   graph: 'Граф',
   timeline: 'Лента',
   stats: 'Статистика',
   dead: 'Мёртвый код',
+  risks: 'Риски',
   brief: 'Сага для агента',
 }
 
@@ -78,6 +80,7 @@ export default function App() {
   const [hidden, setHidden] = useState<Set<string>>(new Set())
   const [version, setVersion] = useState(0)
   const dead = useDeadCode(project?.name, tab === 'dead')
+  const risks = useRisks(version)
 
   const reload = useCallback(async () => {
     try {
@@ -161,7 +164,7 @@ export default function App() {
             </button>
           ))}
         </nav>
-        <SearchBox onOpen={(h) => (h.kind === 'module' ? open(h.id) : setTab('timeline'))} />
+        <SearchBox onOpen={(h) => (h.kind === 'module' ? open(h.id) : setTab(h.kind === 'risk' ? 'risks' : 'timeline'))} />
         <SyncIndicator onPulled={reload} />
         <button className="icon-btn theme-btn" title={`Тема: ${THEME_LABEL[theme.choice]} (нажмите, чтобы сменить)`} onClick={theme.cycle}>
           {THEME_LABEL[theme.choice].split(' ')[0]}
@@ -186,6 +189,8 @@ export default function App() {
               deadLoading={dead.on && dead.loading}
               onToggleDead={dead.toggle}
               onShowDead={() => setTab('dead')}
+              risks={risks.risks}
+              onShowRisks={() => setTab('risks')}
             />
           )}
           {tab === 'timeline' && <Timeline repos={project.repos} version={version} onOpen={open} />}
@@ -193,6 +198,7 @@ export default function App() {
           {tab === 'dead' && (
             <DeadCode report={dead.report} loading={dead.loading} error={dead.error} repos={project.repos} onReload={dead.reload} onOpen={open} />
           )}
+          {tab === 'risks' && <Risks risks={risks.risks} error={risks.error} repos={project.repos} onChanged={risks.reload} onOpen={open} />}
           {tab === 'brief' &&<Brief selected={selected} version={version} />}
         </main>
         {selected && (

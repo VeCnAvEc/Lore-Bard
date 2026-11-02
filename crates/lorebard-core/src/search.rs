@@ -1,7 +1,7 @@
 //! Local full-text search: BM25 over module docs and log entries, with Russian/English
 //! stemming, stem-variant and typo tolerance and a small recency boost for entries.
 
-use crate::model::{Entry, Module, SearchHit};
+use crate::model::{Entry, Module, Risk, SearchHit};
 use chrono::{DateTime, Utc};
 use rust_stemmers::{Algorithm, Stemmer};
 use std::collections::HashMap;
@@ -359,6 +359,7 @@ fn stem_variant(a: &str, b: &str) -> bool {
 pub enum DocKind {
     Module,
     Entry,
+    Risk,
 }
 
 struct Doc {
@@ -378,7 +379,7 @@ pub struct Index {
     /// term -> [(doc, weighted tf)]
     postings: Vec<Vec<(usize, f32)>>,
     docs: Vec<Doc>,
-    avg_len: [f32; 2],
+    avg_len: [f32; 3],
     newest: Option<DateTime<Utc>>,
 }
 
@@ -397,6 +398,10 @@ pub struct Query {
 
 impl Index {
     pub fn build(modules: &[Module], entries: &[Entry]) -> Self {
+        Self::build_all(modules, entries, &[])
+    }
+
+    pub fn build_all(modules: &[Module], entries: &[Entry], risks: &[Risk]) -> Self {
         let analyzer = Analyzer::default();
         let mut synonyms: HashMap<String, Vec<String>> = HashMap::new();
         for (ru, en) in SYNONYMS {
@@ -411,7 +416,7 @@ impl Index {
             terms: vec![],
             postings: vec![],
             docs: vec![],
-            avg_len: [0.0; 2],
+            avg_len: [0.0; 3],
             newest: entries.iter().map(|e| e.meta.date).max(),
         };
         for (i, m) in modules.iter().enumerate() {
@@ -425,7 +430,12 @@ impl Index {
             let fields = [(e.meta.title.as_str(), 3.0), (&mods, 1.5), (&tags, 2.0), (&e.body, 1.0)];
             ix.add(DocKind::Entry, i, Some(e.meta.date), &fields);
         }
-        for (k, kind) in [DocKind::Module, DocKind::Entry].into_iter().enumerate() {
+        for (i, r) in risks.iter().enumerate() {
+            let mods = r.meta.modules.join(" ");
+            let fields = [(r.meta.id.as_str(), 2.0), (&r.meta.title, 3.0), (&mods, 1.5), (&r.body, 1.0)];
+            ix.add(DocKind::Risk, i, None, &fields);
+        }
+        for (k, kind) in [DocKind::Module, DocKind::Entry, DocKind::Risk].into_iter().enumerate() {
             let lens: Vec<f32> = ix.docs.iter().filter(|d| d.kind == kind).map(|d| d.len).collect();
             ix.avg_len[k] = if lens.is_empty() { 1.0 } else { (lens.iter().sum::<f32>() / lens.len() as f32).max(1.0) };
         }
@@ -508,7 +518,7 @@ impl Index {
                 let idf = (1.0 + (n - df + 0.5) / (df + 0.5)).ln();
                 for &(doc, tf) in &self.postings[term] {
                     let d = &self.docs[doc];
-                    let avg = self.avg_len[(d.kind == DocKind::Entry) as usize];
+                    let avg = self.avg_len[d.kind as usize];
                     let s = weight * idf * tf * (K1 + 1.0) / (tf + K1 * (1.0 - B + B * d.len / avg));
                     let b = best.entry(doc).or_default();
                     *b = b.max(s);
@@ -565,7 +575,12 @@ fn truncate(s: &str, max: usize) -> String {
 
 /// Ranked hits over modules and entries; `score` is the BM25 score ×100.
 pub fn search(modules: &[Module], entries: &[Entry], query: &str, limit: usize) -> Vec<SearchHit> {
-    let ix = Index::build(modules, entries);
+    search_all(modules, entries, &[], query, limit)
+}
+
+/// [`search`] that also covers risks.
+pub fn search_all(modules: &[Module], entries: &[Entry], risks: &[Risk], query: &str, limit: usize) -> Vec<SearchHit> {
+    let ix = Index::build_all(modules, entries, risks);
     let q = ix.parse(query);
     ix.search(&q)
         .into_iter()
@@ -590,6 +605,16 @@ pub fn search(modules: &[Module], entries: &[Entry], query: &str, limit: usize) 
                         id: e.meta.id.clone(),
                         title: e.meta.title.clone(),
                         snippet: ix.snippet(&e.body, &q),
+                        score,
+                    }
+                }
+                DocKind::Risk => {
+                    let r = &risks[s.idx];
+                    SearchHit {
+                        kind: "risk",
+                        id: r.meta.id.clone(),
+                        title: r.meta.title.clone(),
+                        snippet: ix.snippet(&r.body, &q),
                         score,
                     }
                 }

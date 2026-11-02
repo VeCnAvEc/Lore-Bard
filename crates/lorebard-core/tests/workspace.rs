@@ -3,7 +3,7 @@
 use chrono::{TimeZone, Utc};
 use lorebard_core::brief::{self, BriefOptions};
 use lorebard_core::config::RepoSpec;
-use lorebard_core::model::{ModulePatch, NewEntry};
+use lorebard_core::model::{ModulePatch, NewEntry, NewRisk, RiskFilter, RiskSeverity, RiskStatus};
 use lorebard_core::{graph, Workspace};
 use std::fs;
 use std::path::Path;
@@ -19,6 +19,140 @@ fn setup() -> (tempfile::TempDir, Workspace) {
     )
     .unwrap();
     (tmp, ws)
+}
+
+fn new_risk(title: &str, severity: RiskSeverity, modules: &[&str]) -> NewRisk {
+    NewRisk {
+        id: None,
+        title: title.into(),
+        severity,
+        modules: modules.iter().map(|m| m.to_string()).collect(),
+        files: vec![],
+        problem: "Гонка при записи".into(),
+        symptoms: String::new(),
+        fix: String::new(),
+        found: None,
+        body: None,
+    }
+}
+
+const RISK_FILE: &str = "---\nid: lost-update\ntitle: Потеря обновления баланса\nseverity: high            # critical | high | medium | low\nstatus: open              # open | fixed | wontfix\nowner: ann\nmodules:\n- back/pay\nfiles:\n- nectra_back/src/pay.ts:109\nfound: 2026-11-02\n---\n\n## Проблема\n\nГонка.\n\n## Как проявляется\n\n## Что сделать\n";
+
+#[test]
+fn no_risks_dir_means_no_risks() {
+    let (_tmp, ws) = setup();
+    assert!(ws.risks().unwrap().is_empty());
+    assert!(ws.risk("x").unwrap().is_none());
+}
+
+#[test]
+fn reads_the_agreed_format_and_resolves_checkout_dirs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut ws = Workspace::init(&tmp.path().join("ctx"), "demo", "").unwrap();
+    // The repo is `back`, its checkout (and the first segment in `files`) is `nectra_back`.
+    let checkout = tmp.path().join("nectra_back");
+    fs::create_dir_all(&checkout).unwrap();
+    let spec = RepoSpec { name: "back".into(), url: None, stack: vec![], description: String::new() };
+    ws.add_repo(spec, Some(&checkout)).unwrap();
+    ws.add_repo(RepoSpec { name: "front".into(), url: None, stack: vec![], description: String::new() }, None).unwrap();
+    fs::create_dir_all(ws.root.join("risks")).unwrap();
+    fs::write(ws.root.join("risks/README.md"), format!("# Риски\n\n```markdown\n{RISK_FILE}```\n")).unwrap();
+    fs::write(ws.root.join("risks/lost-update.md"), RISK_FILE).unwrap();
+    fs::write(ws.root.join("risks/crlf.md"), RISK_FILE.replace("lost-update", "crlf").replace('\n', "\r\n")).unwrap();
+
+    let risks = ws.risks().unwrap();
+    assert_eq!(risks.len(), 2, "README is not a risk");
+    let r = ws.risk("lost-update").unwrap().unwrap();
+    assert_eq!(r.meta.severity, RiskSeverity::High);
+    assert_eq!(r.meta.found.to_string(), "2026-11-02");
+    assert!(r.body.starts_with("## Проблема"));
+    let loc = &r.locations[0];
+    assert_eq!(loc.repo.as_deref(), Some("back"));
+    assert_eq!((loc.path.as_str(), loc.line), ("src/pay.ts", Some(109)));
+    let abs = loc.abs.as_deref().unwrap();
+    assert!(abs.ends_with("/nectra_back/src/pay.ts") && !abs.contains('\\'), "{abs}");
+
+    // Repo name as the first segment; no checkout here, no absolute path.
+    fs::write(ws.root.join("risks/f.md"), RISK_FILE.replace("lost-update", "f").replace("nectra_back/", "front/"))
+        .unwrap();
+    let f = ws.risk("f").unwrap().unwrap();
+    assert_eq!(f.locations[0].repo.as_deref(), Some("front"));
+    assert!(f.locations[0].abs.is_none());
+}
+
+#[test]
+fn status_change_keeps_the_file_as_written() {
+    let (_tmp, ws) = setup();
+    fs::create_dir_all(ws.root.join("risks")).unwrap();
+    let path = ws.root.join("risks/lost-update.md");
+    fs::write(&path, RISK_FILE).unwrap();
+    let r = ws.set_risk_status("lost-update", RiskStatus::Fixed).unwrap();
+    assert_eq!(r.meta.status, RiskStatus::Fixed);
+    let expected = RISK_FILE.replace("status: open   ", "status: fixed   ");
+    assert_eq!(fs::read_to_string(&path).unwrap(), expected, "comments, extra keys and body survive");
+
+    // CRLF files keep their line endings.
+    fs::write(&path, RISK_FILE.replace('\n', "\r\n")).unwrap();
+    ws.set_risk_status("lost-update", RiskStatus::Wontfix).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("status: wontfix              # open | fixed | wontfix\r\n"), "{text}");
+    assert!(ws.set_risk_status("nope", RiskStatus::Fixed).is_err());
+}
+
+#[test]
+fn add_risk_validates_and_filters_work() {
+    let (_tmp, ws) = setup();
+    ws.upsert_module(module("back/pay")).unwrap();
+    ws.upsert_module(module("back/pay/stripe")).unwrap();
+    ws.upsert_module(module("back/auth")).unwrap();
+
+    let mut low = new_risk("Мелочь", RiskSeverity::Low, &["back/auth"]);
+    low.found = Some("2026-01-02".parse().unwrap());
+    let low = ws.add_risk(low).unwrap();
+    assert_eq!(low.meta.id, "мелочь");
+    assert_eq!(low.file, "risks/мелочь.md");
+    let text = fs::read_to_string(ws.root.join(&low.file)).unwrap();
+    assert!(text.contains("found: 2026-01-02\n"), "{text}");
+    assert!(text.contains("## Проблема\n\nГонка при записи\n\n## Как проявляется\n\n\n\n## Что сделать\n"), "{text}");
+
+    ws.add_risk(new_risk("Гонка", RiskSeverity::Critical, &["back/pay/stripe"])).unwrap();
+    let again = ws.add_risk(new_risk("Гонка", RiskSeverity::High, &["back/pay"])).unwrap();
+    assert_eq!(again.meta.id, "гонка-2", "derived ids get a suffix");
+
+    // Unknown module, no module, unsafe and taken ids are refused.
+    assert!(ws.add_risk(new_risk("x", RiskSeverity::Low, &["back/ghost"])).is_err());
+    assert!(ws.add_risk(new_risk("x", RiskSeverity::Low, &[])).is_err());
+    for id in ["../evil", "a/b", ".hidden", "гонка"] {
+        let bad = NewRisk { id: Some(id.into()), ..new_risk("x", RiskSeverity::Low, &["back/pay"]) };
+        assert!(ws.add_risk(bad).is_err(), "{id}");
+    }
+
+    ws.set_risk_status("гонка", RiskStatus::Fixed).unwrap();
+    let ids =
+        |f: RiskFilter| -> Vec<String> { ws.risks_filtered(&f).unwrap().into_iter().map(|r| r.meta.id).collect() };
+    assert_eq!(ids(RiskFilter::default()), ["гонка-2", "мелочь", "гонка"], "open first, then severity");
+    let module_filter = RiskFilter { module: Some("back/pay".into()), ..Default::default() };
+    assert_eq!(ids(module_filter), ["гонка-2", "гонка"], "includes submodules");
+    let open = RiskFilter { status: Some(RiskStatus::Open), severity: Some(RiskSeverity::Low), ..Default::default() };
+    assert_eq!(ids(open), ["мелочь"]);
+}
+
+#[test]
+fn risks_are_searchable_and_listed_in_the_full_brief() {
+    let (_tmp, ws) = setup();
+    ws.upsert_module(module("back/pay")).unwrap();
+    ws.add_risk(new_risk("Потеря обновления баланса", RiskSeverity::High, &["back/pay"])).unwrap();
+    let hits = ws.search("баланс", 5).unwrap();
+    assert_eq!(hits[0].kind, "risk");
+
+    let full = brief::render(&ws, &BriefOptions::default()).unwrap();
+    assert!(full.contains("## Open risks (1)"), "{full}");
+    let focused = brief::render(&ws, &BriefOptions { focus: vec!["back/pay".into()], recent: 0 }).unwrap();
+    assert!(focused.contains("### Open risks of `back/pay`"), "{focused}");
+    assert!(focused.contains("- **high** Потеря обновления баланса"), "{focused}");
+
+    ws.set_risk_status(&ws.risks().unwrap()[0].meta.id, RiskStatus::Fixed).unwrap();
+    assert!(!brief::render(&ws, &BriefOptions::default()).unwrap().contains("Open risks"));
 }
 
 fn module(id: &str) -> ModulePatch {

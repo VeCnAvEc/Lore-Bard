@@ -178,3 +178,33 @@
 .rel-dead .rel-item { grid-template-columns: 1fr; text-decoration: none; color: var(--text); }
 .rel-dead .rel-id { grid-column: 1; }
 .rel-more { background: none; border: 0; color: var(--dead); font: inherit; font-size: 12px; text-align: left; padding: 4px 6px; cursor: pointer; }
+
+/* ---- risks ---- */
+.sev-critical { --s: #f2555a; }
+.sev-high { --s: #f5a524; }
+.sev-medium { --s: #38bdf8; }
+.sev-low { --s: #8b90a0; }
+.kind-risk { --k: #f2555a; }
+.risk-tile { font: inherit; color: inherit; text-align: left; cursor: pointer; border-top: 3px solid var(--s); }
+.risk-tile.active { box-shadow: 0 0 0 2px var(--s); }
+.risk-row { padding: 8px 0; border-top: 1px solid var(--line); }
+.risk-row:first-of-type { border-top: 0; }
+.risk-row.closed .risk-title { color: var(--muted); text-decoration: line-through; }
+.risk-row header { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.risk-title {
+  flex: 1; min-width: 180px; background: none; border: 0; padding: 0; color: var(--text); font: inherit; font-weight: 600;
+  text-align: left; cursor: pointer;
+}
+.risk-title:hover { color: var(--c); }
+.risk-row select { background: var(--bg-2); border: 1px solid var(--line); color: var(--text); border-radius: 6px; padding: 2px 4px; font: inherit; font-size: 12px; }
+.risk-sev {
+  flex-shrink: 0; font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 5px;
+  background: color-mix(in srgb, var(--s) 22%, transparent); color: var(--s);
+}
+
+/* graph overlay: below the node, clear of the dead-code badge above it and «устарел» on the right */
+.gnode-risk {
+  position: absolute; bottom: -9px; left: 10px; font-size: 10.5px; font-weight: 700; padding: 1px 6px;
+  border-radius: 5px; background: var(--s); color: #0e1015;
+}
+.rel-risks .rel-item { align-items: baseline; }

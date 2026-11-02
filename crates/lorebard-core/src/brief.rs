@@ -1,6 +1,6 @@
 //! Renders a compact markdown briefing that gets an AI agent up to speed on the project.
 
-use crate::model::{Entry, Module};
+use crate::model::{Entry, Module, Risk};
 use crate::Workspace;
 use anyhow::Result;
 use std::collections::BTreeMap;
@@ -19,6 +19,7 @@ impl Default for BriefOptions {
 }
 
 const FOCUS_HISTORY: usize = 10;
+const MAX_RISKS: usize = 15;
 
 pub(crate) fn strip_h1(body: &str) -> &str {
     match body.trim_start().strip_prefix("# ") {
@@ -41,6 +42,7 @@ pub(crate) fn entry_line(e: &Entry) -> String {
 pub fn render(ws: &Workspace, opts: &BriefOptions) -> Result<String> {
     let modules = ws.modules()?;
     let entries = ws.entries()?;
+    let risks: Vec<Risk> = ws.risks()?.into_iter().filter(Risk::is_open).collect();
     let project = &ws.manifest.project;
     let mut out = format!("# {} — project context\n\n", project.name);
     if !project.description.is_empty() {
@@ -92,6 +94,14 @@ pub fn render(ws: &Workspace, opts: &BriefOptions) -> Result<String> {
         }
     }
 
+    if opts.focus.is_empty() && !risks.is_empty() {
+        out += &format!("\n## Open risks ({})\n\n", risks.len());
+        out.extend(risks.iter().take(MAX_RISKS).map(|r| r.line()));
+        if risks.len() > MAX_RISKS {
+            out += &format!("\n{} more: `lore risk list --status open`.\n", risks.len() - MAX_RISKS);
+        }
+    }
+
     for id in &opts.focus {
         let Some(m) = modules.iter().find(|m| &m.meta.id == id) else {
             out += &format!("\n## Focus: `{id}`\n\n_No such module documented yet._\n");
@@ -112,6 +122,12 @@ pub fn render(ws: &Workspace, opts: &BriefOptions) -> Result<String> {
             out += &format!("Used by: {}\n", used_by.join(", "));
         }
         out += &format!("\n{}\n", strip_h1(&m.body).trim_end());
+
+        let open: Vec<&Risk> = risks.iter().filter(|r| r.touches(&m.meta.id)).collect();
+        if !open.is_empty() {
+            out += &format!("\n### Open risks of `{}`\n\n", m.meta.id);
+            out.extend(open.iter().map(|r| r.line()));
+        }
 
         let history: Vec<&Entry> =
             entries.iter().filter(|e| e.meta.modules.contains(&m.meta.id)).take(FOCUS_HISTORY).collect();

@@ -16,7 +16,8 @@ const INSTRUCTIONS: &str =
     "Project memory shared across repos and machines. Call lore_brief with `task` (the user's request) \
 and/or `files` at the start of a task, lore_which to find the module of a file, \
 lore_log_change after every completed change (with the user's request, the reason and the changes), and \
-lore_upsert_module when you learn how a module works.";
+lore_upsert_module when you learn how a module works. A brief lists the open risks of its modules: \
+read them before editing (lore_risks with `id` for details).";
 
 fn tools() -> Value {
     let ids = json!({"type": "array", "items": {"type": "string"}});
@@ -122,6 +123,16 @@ fn tools() -> Value {
             "inputSchema": {"type": "object", "properties": {
                 "module": {"type": "string", "description": "Only this module id (default: the most outdated ones)"},
                 "limit": {"type": "integer", "description": "Max modules shown in full (default 3)"}
+            }}
+        },
+        {
+            "name": "lore_risks",
+            "description": "Verified problems in the code. Without `id`: open risks, most severe first, optionally for one module. With `id`: one risk in full (problem, symptoms, what to do).",
+            "inputSchema": {"type": "object", "properties": {
+                "id": {"type": "string", "description": "One risk in full"},
+                "module": {"type": "string", "description": "Only this module id (and its submodules)"},
+                "severity": {"type": "string", "enum": lorebard_core::model::RISK_SEVERITIES},
+                "status": {"type": "string", "description": "open (default), fixed, wontfix or all"}
             }}
         },
         {
@@ -269,6 +280,13 @@ fn call_tool(name: &str, args: &Value, project: Option<&str>) -> Result<String> 
                 .render(&ws.root)
         }
         "lore_dead" => crate::maint::dead_report(&ws, str_arg(args, "module")),
+        "lore_risks" => crate::risk_cmd::mcp(
+            &ws,
+            str_arg(args, "id"),
+            str_arg(args, "module"),
+            str_arg(args, "severity"),
+            str_arg(args, "status"),
+        ),
         _ => anyhow::bail!("unknown tool `{name}`"),
     }
 }
