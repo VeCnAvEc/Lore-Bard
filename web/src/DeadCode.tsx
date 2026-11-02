@@ -1,5 +1,5 @@
 import { useMemo, useState, type CSSProperties } from 'react'
-import { editorLink, repoColor, type DeadExport, type DeadFile, type DeadReport, type Repo } from './api'
+import { editorLink, repoColor, type DeadEndpoint, type DeadExport, type DeadFile, type DeadReport, type Repo } from './api'
 import Bard from './Bard'
 import './insights.css'
 
@@ -15,9 +15,17 @@ const KIND_LABEL: Record<string, string> = {
   other: 'экспорт',
 }
 
-type Group = { module: string | null; files: DeadFile[]; exports: DeadExport[] }
+const EXTERNAL_LABEL: Record<string, string> = {
+  webhook: 'вебхук провайдера',
+  public: 'публичный',
+  infra: 'инфраструктура',
+  dev: 'только не в проде',
+  ops: 'ручная операция',
+}
 
-/** Unused files and exports, grouped by module; each item opens in the local VS Code. */
+type Group = { module: string | null; files: DeadFile[]; exports: DeadExport[]; endpoints: DeadEndpoint[] }
+
+/** Unused files, exports and endpoints, grouped by module; each item opens in the local VS Code. */
 export default function DeadCode(props: {
   report: DeadReport | null
   loading: boolean
@@ -28,17 +36,20 @@ export default function DeadCode(props: {
 }) {
   const { report, loading, error, repos, onReload, onOpen } = props
   const [query, setQuery] = useState('')
-  const [show, setShow] = useState<'all' | 'files' | 'exports'>('all')
+  const [show, setShow] = useState<'all' | 'files' | 'exports' | 'endpoints'>('all')
 
   const groups = useMemo(() => {
     if (!report) return []
     const q = query.trim().toLowerCase()
     const hit = (...s: (string | null)[]) => !q || s.some((x) => x?.toLowerCase().includes(q))
     const by = new Map<string, Group>()
-    const slot = (m: string | null) => by.get(m ?? '') ?? by.set(m ?? '', { module: m, files: [], exports: [] }).get(m ?? '')!
-    if (show !== 'exports') for (const f of report.files) if (hit(f.path, f.module)) slot(f.module).files.push(f)
-    if (show !== 'files') for (const e of report.exports) if (hit(e.path, e.name, e.module)) slot(e.module).exports.push(e)
-    const size = (g: Group) => g.files.length * 3 + g.exports.length
+    const slot = (m: string | null) => by.get(m ?? '') ?? by.set(m ?? '', { module: m, files: [], exports: [], endpoints: [] }).get(m ?? '')!
+    const on = (kind: typeof show) => show === 'all' || show === kind
+    if (on('files')) for (const f of report.files) if (hit(f.path, f.module)) slot(f.module).files.push(f)
+    if (on('exports')) for (const e of report.exports) if (hit(e.path, e.name, e.module)) slot(e.module).exports.push(e)
+    if (on('endpoints'))
+      for (const e of report.endpoints) if (hit(e.path, e.method, e.handler, e.module)) slot(e.module).endpoints.push(e)
+    const size = (g: Group) => g.files.length * 3 + g.exports.length + g.endpoints.length * 2
     return [...by.values()].sort((a, b) => size(b) - size(a) || (a.module ?? '~').localeCompare(b.module ?? '~'))
   }, [report, query, show])
 
@@ -56,6 +67,7 @@ export default function DeadCode(props: {
   const analysed = report.repos.filter((r) => !r.skipped)
   const q = query.trim().toLowerCase()
   const deps = report.deps.filter((d) => !q || [d.name, d.path, d.repo].some((s) => s.toLowerCase().includes(q)))
+  const openEndpoints = report.endpoints.filter((e) => !e.external).length
 
   return (
     <div className="scroll-pane">
@@ -80,6 +92,10 @@ export default function DeadCode(props: {
             <div className="st-tile-value">{report.exports.length}</div>
             <div className="st-tile-label">неиспользуемых экспортов</div>
           </div>
+          <div className="st-tile" title={`Ещё ${report.endpoints.length - openEndpoints} могут вызываться снаружи: вебхуки, публичные страницы, health-чеки`}>
+            <div className="st-tile-value">{openEndpoints}</div>
+            <div className="st-tile-label">эндпоинтов без клиента</div>
+          </div>
           <div className="st-tile">
             <div className="st-tile-value">{report.deps.length}</div>
             <div className="st-tile-label">лишних npm-зависимостей</div>
@@ -93,8 +109,10 @@ export default function DeadCode(props: {
         <p className="muted small">
           <b>Недостижимый файл</b> — до него нельзя дойти по импортам ни от одной точки входа (main, роуты, миграции,
           конфиги, файлы из glob-шаблонов). <b>Неиспользуемый экспорт</b> — его никто не импортирует и он не используется
-          внутри своего файла. Тесты не считаются использованием. Анализ статический: код, вызываемый через рефлексию, DI
-          по строке или снаружи (другим сервисом), тоже попадёт сюда — проверьте перед удалением.
+          внутри своего файла. <b>Эндпоинт без клиента</b> — роут бэкенда, который не вызывает ни одна привязанная репа;
+          вебхуки провайдеров и публичные роуты помечены отдельно: доказать, что они не нужны, отсюда нельзя. Тесты не
+          считаются использованием. Анализ статический: код, вызываемый через рефлексию, DI по строке или снаружи (другим
+          сервисом), тоже попадёт сюда — проверьте перед удалением.
         </p>
         <div className="dead-repos">
           {report.repos.map((r) => (
@@ -107,9 +125,9 @@ export default function DeadCode(props: {
         <div className="dead-filters">
           <input placeholder="Фильтр по пути, имени, модулю…" value={query} onChange={(e) => setQuery(e.target.value)} />
           <div className="seg">
-            {(['all', 'files', 'exports'] as const).map((s) => (
+            {(['all', 'files', 'exports', 'endpoints'] as const).map((s) => (
               <button key={s} className={show === s ? 'active' : ''} onClick={() => setShow(s)}>
-                {s === 'all' ? 'Всё' : s === 'files' ? 'Файлы' : 'Экспорты'}
+                {s === 'all' ? 'Всё' : s === 'files' ? 'Файлы' : s === 'exports' ? 'Экспорты' : 'Эндпоинты'}
               </button>
             ))}
           </div>
@@ -146,7 +164,7 @@ export default function DeadCode(props: {
 
         {groups.length === 0 && <p className="muted">Ничего не найдено{query ? ' по фильтру' : ' — весь код используется'}.</p>}
         {groups.map((g) => (
-          <section key={g.module ?? ''} className="st-card dead-group" style={{ '--c': repoColor(repos, (g.module ?? g.files[0]?.repo ?? g.exports[0]?.repo)?.split('/')[0]) } as CSSProperties}>
+          <section key={g.module ?? ''} className="st-card dead-group" style={{ '--c': repoColor(repos, (g.module ?? g.files[0]?.repo ?? g.exports[0]?.repo ?? g.endpoints[0]?.repo)?.split('/')[0]) } as CSSProperties}>
             <h3>
               {g.module ? (
                 <button className="link" onClick={() => onOpen(g.module!)}>
@@ -158,6 +176,7 @@ export default function DeadCode(props: {
               <span className="muted small">
                 {g.files.length > 0 && ` · файлов: ${g.files.length}`}
                 {g.exports.length > 0 && ` · экспортов: ${g.exports.length}`}
+                {g.endpoints.length > 0 && ` · эндпоинтов: ${g.endpoints.length}`}
               </span>
             </h3>
             <ul className="dead-list">
@@ -177,6 +196,20 @@ export default function DeadCode(props: {
                   <a href={editorLink(e.abs, e.line)} className="muted small" title="Открыть в VS Code">
                     {e.path}:{e.line}
                   </a>
+                </li>
+              ))}
+              {g.endpoints.map((e) => (
+                <li key={`${e.abs}:${e.line}:${e.method}:${e.path}`}>
+                  <span className="dead-tag">{e.method}</span>
+                  <code>{e.path}</code>
+                  <a href={editorLink(e.abs, e.line)} className="muted small" title={`${e.handler} — открыть в VS Code`}>
+                    {e.file}:{e.line}
+                  </a>
+                  {e.external && (
+                    <span className="muted small" title="Может вызываться снаружи — неиспользуемым не считается">
+                      {EXTERNAL_LABEL[e.external] ?? e.external}
+                    </span>
+                  )}
                 </li>
               ))}
             </ul>

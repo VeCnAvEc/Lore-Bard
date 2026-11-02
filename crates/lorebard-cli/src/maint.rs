@@ -155,6 +155,7 @@ fn dead_filtered(ws: &Workspace, module: Option<&str>) -> Result<deadcode::DeadR
         report.files.retain(|f| inside(&f.module));
         report.exports.retain(|e| inside(&e.module));
         report.deps.retain(|d| inside(&d.module));
+        report.endpoints.retain(|e| inside(&e.module));
     }
     Ok(report)
 }
@@ -180,6 +181,15 @@ pub fn dead_report(ws: &Workspace, module: Option<&str>) -> Result<String> {
     for e in &report.exports {
         writeln!(out, "  {}/{}:{}  {} {}", e.repo, e.path, e.line, e.kind, e.name)?;
     }
+    let outside = report.endpoints.iter().filter(|e| e.external.is_some()).count();
+    writeln!(
+        out,
+        "\nUnused endpoints: {} ({outside} more may serve outside callers)",
+        report.endpoints.len() - outside
+    )?;
+    for e in report.endpoints.iter().filter(|e| e.external.is_none()) {
+        writeln!(out, "  {}/{}:{}  {} {}", e.repo, e.file, e.line, e.method, e.path)?;
+    }
     writeln!(out, "\nUnused npm dependencies: {}", report.deps.len())?;
     for d in &report.deps {
         let kind = if d.dev { "dev" } else { "prod" };
@@ -190,7 +200,7 @@ pub fn dead_report(ws: &Workspace, module: Option<&str>) -> Result<String> {
         writeln!(out, "\nLimits:")?;
         report.notes.iter().try_for_each(|n| writeln!(out, "  {n}"))?;
     }
-    if !report.files.is_empty() || !report.exports.is_empty() {
+    if !report.files.is_empty() || !report.exports.is_empty() || !report.endpoints.is_empty() {
         writeln!(
             out,
             "\nStatic analysis: code reached only by reflection, string-based DI or external callers looks unused too — check before deleting."

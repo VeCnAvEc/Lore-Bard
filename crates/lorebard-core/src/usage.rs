@@ -35,7 +35,8 @@ const WEIGHT_READ: f64 = 0.1;
 /// "lore" (a commit message, a heredoc) does not mark a session.
 const CLI_COMMANDS: &[&str] = &[
     "init", "clone", "projects", "root", "repo", "scan", "module", "log", "changes", "brief", "which", "search",
-    "graph", "serve", "mcp", "sync", "install", "ingest", "stale", "dead", "doctor", "hook", "usage", "risk", "api", "impact", "refresh", "tell",
+    "graph", "serve", "mcp", "sync", "install", "ingest", "stale", "dead", "doctor", "hook", "usage", "risk", "api",
+    "impact", "refresh", "tell",
 ];
 
 #[derive(Debug, Default, Serialize)]

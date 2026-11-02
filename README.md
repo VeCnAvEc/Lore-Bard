@@ -100,6 +100,7 @@ Id модуля — `<repo>/<name>` (например `back/auth`, `front/pages/
 | `lore risk list [-m модуль] [--severity x] [--status x] [--json]` / `show <id>` / `add …` / `set <id> --status fixed` | риски — проверенные проблемы в коде, `risks/<id>.md` (severity: critical\|high\|medium\|low, status: open\|fixed\|wontfix); открытые риски модулей попадают в начало `lore brief` / `tell` |
 | `lore dead [-m модуль] [--json]` | мёртвый код в JS/TS- и Python-репах: файлы, недостижимые по импортам от точек входа, экспорты и верхнеуровневые `def`/`class`, которые никто не импортирует, и npm-зависимости без использования; динамическую загрузку Python не прослеживает и называет такие места в выводе |
 | `lore usage [--days N] [--home каталог] [--json]` | токены сессий Claude Code с lore и без него по локальным транскриптам (только чтение, без сети; `LORE_CLAUDE_HOME` вместо `--home`). Группы не рандомизированы; процент выводится только при 20+ сессиях в каждой группе |
+| `lore api [--unused] [--unmatched] [--json] [-m модуль] [--write]` | HTTP-связи между репами, которых не видно по импортам: вызовы axios/fetch сопоставляются с роутами NestJS; показывает эндпоинты без клиентов и вызовы в никуда, `--write` дописывает связи в `depends_on` клиентских модулей |
 | `lore doctor [--json]` | проверка базы: битый frontmatter, неизвестные модули, висячие `depends_on`, дубли коммитов…; exit 1 при ошибках |
 | `lore install [--claude] [--codex] [--hooks]` | поставить интеграции для агентов; `--hooks` — хуки Claude Code (Stop и SessionStart) |
 | `lore hook stop` | вызывается хуком: если в репе есть незаписанная работа, просит агента сделать `lore log` |
@@ -146,7 +147,7 @@ args = ["mcp"]
 
 MCP-инструменты: `lore_brief` (с `task` / `files` / `budget`), `lore_which`, `lore_list_modules`,
 `lore_get_module`, `lore_search`, `lore_recent_changes`, `lore_log_change`, `lore_upsert_module`,
-`lore_doctor`, `lore_stale`, `lore_dead`, `lore_impact`, `lore_refresh`. Имя агента в записях берётся из
+`lore_doctor`, `lore_stale`, `lore_dead`, `lore_impact`, `lore_refresh`, `lore_api`, `lore_risks`. Имя агента в записях берётся из
 `--agent` или `LORE_AGENT`, автор — из `git config user.name` context-репы.
 
 ## Разработка

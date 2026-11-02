@@ -5,13 +5,12 @@ use crate::focus::{resolve_input, PathMap};
 use crate::gitlog::{self, RepoLoc};
 use crate::model::{Entry, Module};
 use crate::util::clip;
-use crate::{frontmatter, stale, Workspace};
+use crate::{stale, Workspace};
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use walkdir::WalkDir;
 
 pub const DEFAULT_LIMIT: usize = 15;
 /// Entries per history section.
@@ -94,8 +93,7 @@ pub struct Impact {
 
 // ---- open risks ----------------------------------------------------------
 
-/// A risk read from `risks/*.md` frontmatter. Deliberately a tiny tolerant reader, independent
-/// of any richer risk model: files that do not parse are skipped, missing fields stay empty.
+/// An open risk, as this report shows it.
 #[derive(Debug, Clone, Serialize)]
 pub struct OpenRisk {
     pub id: String,
@@ -114,51 +112,21 @@ pub struct RiskHit {
     pub relation: &'static str,
 }
 
-fn yaml_str(v: &serde_yaml::Value, key: &str) -> String {
-    v.get(key).and_then(|s| s.as_str()).unwrap_or_default().trim().to_string()
-}
-
-fn yaml_list(v: &serde_yaml::Value, key: &str) -> Vec<String> {
-    let items = v.get(key).and_then(|l| l.as_sequence());
-    items.into_iter().flatten().filter_map(|s| s.as_str()).map(String::from).collect()
-}
-
-fn severity_rank(s: &str) -> usize {
-    ["critical", "high", "medium", "low"].iter().position(|x| *x == s).unwrap_or(4)
-}
-
-fn read_risk(root: &Path, path: &Path) -> Option<OpenRisk> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let (fm, _) = frontmatter::split(&text)?;
-    let v: serde_yaml::Value = serde_yaml::from_str(fm).ok()?;
-    let status = yaml_str(&v, "status").to_lowercase();
-    if ["fixed", "wontfix", "closed", "resolved"].contains(&status.as_str()) {
-        return None;
-    }
-    let stem = path.file_stem()?.to_string_lossy().into_owned();
-    let id = Some(yaml_str(&v, "id")).filter(|s| !s.is_empty()).unwrap_or(stem);
-    let title = Some(yaml_str(&v, "title")).filter(|s| !s.is_empty()).unwrap_or_else(|| id.clone());
-    Some(OpenRisk {
-        id,
-        title,
-        severity: yaml_str(&v, "severity").to_lowercase(),
-        modules: yaml_list(&v, "modules"),
-        files: yaml_list(&v, "files"),
-        file: crate::util::rel_slash(path, root),
-    })
-}
-
-/// Open risks of the project, most severe first. Empty when there is no `risks/` dir.
+/// Open risks of the project, most severe first. Empty when there are none or they can't be read.
 pub fn open_risks(ws: &Workspace) -> Vec<OpenRisk> {
-    let is_md = |p: &Path| p.extension().and_then(|x| x.to_str()) == Some("md");
-    let mut out: Vec<OpenRisk> = WalkDir::new(ws.root.join("risks"))
+    let mut risks: Vec<_> = ws.risks().unwrap_or_default().into_iter().filter(|r| r.is_open()).collect();
+    risks.sort_by(|a, b| a.meta.severity.cmp(&b.meta.severity).then_with(|| a.meta.id.cmp(&b.meta.id)));
+    risks
         .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file() && is_md(e.path()))
-        .filter_map(|e| read_risk(&ws.root, e.path()))
-        .collect();
-    out.sort_by(|a, b| severity_rank(&a.severity).cmp(&severity_rank(&b.severity)).then_with(|| a.id.cmp(&b.id)));
-    out
+        .map(|r| OpenRisk {
+            severity: r.meta.severity.as_str().to_string(),
+            id: r.meta.id,
+            title: r.meta.title,
+            modules: r.meta.modules,
+            files: r.meta.files,
+            file: r.file,
+        })
+        .collect()
 }
 
 /// Whether a risk's `files` entry (`repo/src/x.ts:109`) is this absolute path.
@@ -527,23 +495,30 @@ mod tests {
     }
 
     #[test]
-    fn risks_are_read_tolerantly() {
+    fn only_open_risks_most_severe_first() {
         let tmp = std::env::temp_dir().join(format!("lore-impact-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let ws = Workspace::init(&tmp, "t", "").unwrap();
         assert!(open_risks(&ws).is_empty(), "no risks dir");
         let dir = ws.root.join("risks");
         std::fs::create_dir_all(&dir).unwrap();
-        let w = |n: &str, s: &str| std::fs::write(dir.join(n), s).unwrap();
-        w("README.md", "# Risks\n\nNo frontmatter here.\n");
-        w("broken.md", "---\n: : :\n  - [\n---\n");
-        w("fixed.md", "---\ntitle: Gone\nseverity: critical\nstatus: fixed\n---\n");
-        w("low.md", "---\ntitle: Small\nseverity: low\nstatus: open\n---\n");
-        w("big.md", "---\ntitle: Big\nseverity: Critical\nstatus: open\nmodules:\n- back/a\n---\n");
-        w("bare.md", "---\nsomething: else\n---\n");
-        let got: Vec<(String, String)> = open_risks(&ws).into_iter().map(|r| (r.title, r.severity)).collect();
-        let want = [("Big", "critical"), ("Small", "low"), ("bare", "")];
-        assert_eq!(got, want.map(|(a, b)| (a.to_string(), b.to_string())));
+        let w = |n: &str, title: &str, sev: &str, status: &str| {
+            let text = format!(
+                "---
+title: {title}
+severity: {sev}
+status: {status}
+found: 2026-11-02
+---
+"
+            );
+            std::fs::write(dir.join(n), text).unwrap()
+        };
+        w("fixed.md", "Gone", "critical", "fixed");
+        w("low.md", "Small", "low", "open");
+        w("big.md", "Big", "critical", "open");
+        let got: Vec<_> = open_risks(&ws).into_iter().map(|r| (r.title, r.severity)).collect();
+        assert_eq!(got, [("Big".to_string(), "critical".to_string()), ("Small".to_string(), "low".to_string())]);
         std::fs::remove_dir_all(&tmp).ok();
     }
 }

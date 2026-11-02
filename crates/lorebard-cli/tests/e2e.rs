@@ -358,7 +358,7 @@ fn impact_of_a_change() {
     {
         std::fs::write(
             env.path(&format!("demo-context/risks/{name}.md")),
-            format!("---\ntitle: Risk {name}\nseverity: high\nstatus: {status}\nmodules:\n- {module}\n---\n"),
+            format!("---\ntitle: Risk {name}\nseverity: high\nstatus: {status}\nfound: 2026-11-02\nmodules:\n- {module}\n---\n"),
         )
         .unwrap();
     }
@@ -516,12 +516,15 @@ fn session_start_hook_output() {
         let module = if i == 39 { "back/core" } else { "front/app" };
         std::fs::write(
             env.path(&format!("demo-context/risks/r{i}.md")),
-            format!("---\ntitle: R{i} {long}\nseverity: critical\nstatus: open\nmodules:\n- {module}\n---\n"),
+            format!("---\ntitle: R{i} {long}\nseverity: critical\nstatus: open\nfound: 2026-11-02\nmodules:\n- {module}\n---\n"),
         )
         .unwrap();
     }
-    std::fs::write(env.path("demo-context/risks/calm.md"), "---\ntitle: Calm\nseverity: low\nstatus: open\n---\n")
-        .unwrap();
+    std::fs::write(
+        env.path("demo-context/risks/calm.md"),
+        "---\ntitle: Calm\nseverity: low\nstatus: open\nfound: 2026-11-02\n---\n",
+    )
+    .unwrap();
     let text = context(&cwd_json(&back), &unrelated);
     assert!(text.contains("Open critical risks (40)"), "{text}");
     assert!(text.contains("- R39 "), "current repo first: {text}");
@@ -697,4 +700,70 @@ fn dead_code_report() {
     let json: Value = serde_json::from_str(&env.ok(&["-p", "dead", "dead", "-m", "web/a", "--json"])).unwrap();
     assert_eq!(json["files"].as_array().unwrap().len(), 0, "module filter");
     assert_eq!(json["exports"][0]["name"], "forgotten");
+}
+
+#[test]
+fn api_links_between_repos() {
+    let env = Env::new();
+    let w = |rel: &str, s: &str| {
+        let p = env.path(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, s).unwrap();
+    };
+    w("b/src/main.ts", "app.setGlobalPrefix('/v1');");
+    w(
+        "b/src/modules/users/users.controller.ts",
+        r#"@Controller("users")
+export class UsersController {
+  @Get(":id") one() {}
+  @Delete(":id") drop() {}
+  @Post("webhook") hook() {}
+}"#,
+    );
+    w(
+        "f/src/services/users.ts",
+        "const http = axios.create({ baseURL: import.meta.env.VITE_URL })\n\
+         export const one = (id) => http.get(`users/${id}`)\n\
+         export const gone = () => http.get('reports')\n",
+    );
+    env.ok(&["init", "api-context", "--name", "demo"]);
+    let p = |name: &str| env.path(name).to_str().unwrap().to_string();
+    env.ok(&["-p", "demo", "repo", "add", "back", "--path", &p("b")]);
+    env.ok(&["-p", "demo", "repo", "add", "front", "--path", &p("f")]);
+    env.ok(&["-p", "demo", "module", "set", "back/users", "--paths", "src/modules/users"]);
+    env.ok(&["-p", "demo", "module", "set", "front/other"]);
+    let deps = "front/other";
+    env.ok(&["-p", "demo", "module", "set", "front/services", "--paths", "src/services", "--depends-on", deps]);
+
+    let out = env.ok(&["-p", "demo", "api"]);
+    assert!(out.contains("1 of 2 calls") && out.contains("front/services → back/users  (1)"), "{out}");
+    assert!(out.contains("GET /v1/users/:id  (src/services/users.ts:2)"), "{out}");
+    let out = env.ok(&["-p", "demo", "api", "--unused"]);
+    assert!(out.contains("Unused endpoints: 1 (1 more") && out.contains("DELETE /v1/users/:id"), "{out}");
+    assert!(out.contains("[webhook]") && !out.contains("Links:"), "{out}");
+    let out = env.ok(&["-p", "demo", "api", "--unmatched"]);
+    assert!(out.contains("GET /reports") && !out.contains("Unused"), "{out}");
+
+    let graph = || env.ok(&["-p", "demo", "graph"]);
+    assert!(!graph().contains("→ back/users"), "reading must not write");
+    let out = env.ok(&["-p", "demo", "api", "--write"]);
+    assert!(out.contains("front/services  + back/users") && out.contains("1 module(s)"), "{out}");
+    let g = graph();
+    assert!(g.contains("front/services → back/users, front/other"), "added, nothing removed: {g}");
+    let out = env.ok(&["-p", "demo", "api", "--write"]);
+    assert!(out.contains("0 module(s)"), "idempotent: {out}");
+
+    let dead: Value = serde_json::from_str(&env.ok(&["-p", "demo", "dead", "--json"])).unwrap();
+    assert_eq!(dead["endpoints"].as_array().unwrap().len(), 2);
+    let replies = mcp(
+        &env,
+        &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "lore_api", "arguments": {"view": "unused"}}})],
+    );
+    assert!(replies.iter().any(|r| r["result"].to_string().contains("DELETE /v1/users/:id")), "{replies:?}");
+
+    // Without a client's checkout nothing can be called unused.
+    env.ok(&["-p", "demo", "repo", "add", "mobile"]);
+    let out = env.ok(&["-p", "demo", "api", "--unused"]);
+    assert!(out.contains("not computed: mobile") && !out.contains("DELETE"), "{out}");
 }

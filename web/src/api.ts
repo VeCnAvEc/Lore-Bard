@@ -49,7 +49,9 @@ export type DeadFile = { repo: string; path: string; abs: string; module: string
 export type DeadExport = { repo: string; path: string; abs: string; module: string | null; name: string; kind: string; line: number }
 export type DeadRepo = { name: string; files: number; entries: number; skipped: string | null }
 export type DeadDep = { repo: string; path: string; abs: string; module: string | null; name: string; version: string; dev: boolean; only_dead: boolean }
-export type DeadReport = { repos: DeadRepo[]; files: DeadFile[]; exports: DeadExport[]; deps: DeadDep[]; notes: string[] }
+/** A route no linked client calls; `external` says why outsiders may call it (webhook, public, …). */
+export type DeadEndpoint = { repo: string; module: string | null; method: string; path: string; handler: string; file: string; abs: string; line: number; external: string | null }
+export type DeadReport = { repos: DeadRepo[]; files: DeadFile[]; exports: DeadExport[]; endpoints: DeadEndpoint[]; deps: DeadDep[]; notes: string[] }
 export type UsageGroup = {
   sessions: number
   median_tokens: number
@@ -74,14 +76,15 @@ export type Usage = {
   overhead: { lore_calls: number; result_tokens_est: number; tokens_per_session_est: number; share_of_new_input_pct: number | null }
   caveats: string[]
 }
-export type DeadCount = { files: number; exports: number }
+export type DeadCount = { files: number; exports: number; endpoints: number }
 
-/** Dead-code counts per module id. */
+/** Dead-code counts per module id; endpoints that may serve outside callers don't count. */
 export function deadByModule(r: DeadReport): Map<string, DeadCount> {
   const out = new Map<string, DeadCount>()
-  const slot = (m: string) => out.get(m) ?? out.set(m, { files: 0, exports: 0 }).get(m)!
+  const slot = (m: string) => out.get(m) ?? out.set(m, { files: 0, exports: 0, endpoints: 0 }).get(m)!
   for (const f of r.files) if (f.module) slot(f.module).files++
   for (const e of r.exports) if (e.module) slot(e.module).exports++
+  for (const e of r.endpoints) if (e.module && !e.external) slot(e.module).endpoints++
   return out
 }
 
@@ -110,6 +113,21 @@ export function openRisksByModule(risks: Risk[]): Map<string, Risk[]> {
   }
   return out
 }
+export type ApiLink = {
+  client_repo: string
+  client_module: string | null
+  server_repo: string
+  server_module: string | null
+  method: string
+  path: string
+  call: string
+  file: string
+  abs: string
+  line: number
+  route_file: string
+  route_line: number
+}
+export type ApiReport = { links: ApiLink[] }
 
 /** Opens the file at a line in the local VS Code. */
 export const editorLink = (abs: string, line = 1) => `vscode://file/${abs}:${line}`
@@ -227,6 +245,7 @@ export const api = {
   risks: () => get<Risk[]>('/api/risks'),
   setRiskStatus: (id: string, status: RiskStatus) => send<Risk>('PUT', `/api/risk?id=${q(id)}`, { status }),
   usage: () => get<Usage>('/api/usage'),
+  apiLinks: () => get<ApiReport>('/api/apilinks'),
   syncStatus: () => get<SyncStatus>('/api/sync'),
   syncNow: () => send<SyncStatus>('POST', '/api/sync'),
 }
