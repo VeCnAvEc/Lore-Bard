@@ -4,7 +4,7 @@
 use crate::context;
 use anyhow::{bail, Result};
 use lorebard_core::ingest::{self, Options};
-use lorebard_core::{deadcode, health, impact, refresh, stale, Workspace};
+use lorebard_core::{deadcode, health, impact, refresh, stale, usage, Workspace};
 
 pub fn ingest(
     project: Option<&str>,
@@ -112,6 +112,17 @@ pub fn refresh_cmd(project: Option<&str>, module: Option<&str>, limit: usize) ->
     Ok(())
 }
 
+pub fn usage_cmd(project: Option<&str>, days: Option<u32>, home: Option<&std::path::Path>, json: bool) -> Result<()> {
+    let ws = context::open(project)?;
+    let report = usage::report(&ws, &usage::claude_home(home)?, days, chrono::Utc::now())?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print!("{}", usage::render(&report));
+    }
+    Ok(())
+}
+
 /// Prints the report; exits with 1 when there are errors.
 pub fn doctor(project: Option<&str>, json: bool) -> Result<()> {
     let ws = context::open(project)?;
@@ -143,6 +154,7 @@ fn dead_filtered(ws: &Workspace, module: Option<&str>) -> Result<deadcode::DeadR
         let inside = |id: &Option<String>| id.as_deref().is_some_and(|id| id == m || id.starts_with(&format!("{m}/")));
         report.files.retain(|f| inside(&f.module));
         report.exports.retain(|e| inside(&e.module));
+        report.deps.retain(|d| inside(&d.module));
     }
     Ok(report)
 }
@@ -167,6 +179,16 @@ pub fn dead_report(ws: &Workspace, module: Option<&str>) -> Result<String> {
     writeln!(out, "\nUnused exports: {}", report.exports.len())?;
     for e in &report.exports {
         writeln!(out, "  {}/{}:{}  {} {}", e.repo, e.path, e.line, e.kind, e.name)?;
+    }
+    writeln!(out, "\nUnused npm dependencies: {}", report.deps.len())?;
+    for d in &report.deps {
+        let kind = if d.dev { "dev" } else { "prod" };
+        let dead = if d.only_dead { "  (only in unreachable files)" } else { "" };
+        writeln!(out, "  {}/{}  {} {} [{kind}]{dead}", d.repo, d.path, d.name, d.version)?;
+    }
+    if !report.notes.is_empty() {
+        writeln!(out, "\nLimits:")?;
+        report.notes.iter().try_for_each(|n| writeln!(out, "  {n}"))?;
     }
     if !report.files.is_empty() || !report.exports.is_empty() {
         writeln!(

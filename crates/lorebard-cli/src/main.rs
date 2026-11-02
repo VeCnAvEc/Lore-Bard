@@ -187,7 +187,7 @@ enum Cmd {
         #[arg(short = 'n', long, default_value_t = lorebard_core::refresh::DEFAULT_LIMIT)]
         limit: usize,
     },
-    /// Find unused code in the linked JS/TS repos: unreachable files and exports nobody imports
+    /// Find unused code in the linked JS/TS and Python repos: unreachable files, names nobody imports, unused npm packages
     Dead {
         /// Only this module (and its submodules)
         #[arg(short, long)]
@@ -199,6 +199,17 @@ enum Cmd {
     Risk {
         #[command(subcommand)]
         cmd: risk_cmd::RiskCmd,
+    },
+    /// Compare Claude Code sessions with and without lore, from the local transcripts (read-only)
+    Usage {
+        /// Only sessions active in the last N days
+        #[arg(long)]
+        days: Option<u32>,
+        /// Claude directory with `projects/` (default: $LORE_CLAUDE_HOME or ~/.claude)
+        #[arg(long)]
+        home: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
     },
     /// Check the knowledge base for problems (exit code 1 on errors)
     Doctor {
@@ -450,6 +461,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Refresh { module, limit } => maint::refresh_cmd(project, module.as_deref(), limit),
         Cmd::Dead { module, json } => maint::dead_cmd(project, module.as_deref(), json),
         Cmd::Risk { cmd } => risk_cmd::run(project, cmd),
+        Cmd::Usage { days, home, json } => maint::usage_cmd(project, days, home.as_deref(), json),
         Cmd::Doctor { json } => maint::doctor(project, json),
         Cmd::Hook { cmd } => {
             match cmd {

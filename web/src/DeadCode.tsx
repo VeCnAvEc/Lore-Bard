@@ -54,6 +54,8 @@ export default function DeadCode(props: {
 
   const lines = report.files.reduce((s, f) => s + f.lines, 0)
   const analysed = report.repos.filter((r) => !r.skipped)
+  const q = query.trim().toLowerCase()
+  const deps = report.deps.filter((d) => !q || [d.name, d.path, d.repo].some((s) => s.toLowerCase().includes(q)))
 
   return (
     <div className="scroll-pane">
@@ -77,6 +79,10 @@ export default function DeadCode(props: {
           <div className="st-tile">
             <div className="st-tile-value">{report.exports.length}</div>
             <div className="st-tile-label">неиспользуемых экспортов</div>
+          </div>
+          <div className="st-tile">
+            <div className="st-tile-value">{report.deps.length}</div>
+            <div className="st-tile-label">лишних npm-зависимостей</div>
           </div>
           <div className="st-tile">
             <div className="st-tile-value">{analysed.reduce((s, r) => s + r.files, 0)}</div>
@@ -108,6 +114,35 @@ export default function DeadCode(props: {
             ))}
           </div>
         </div>
+
+        {deps.length > 0 && (
+          <section className="st-card dead-group">
+            <h3>
+              <div className="st-tile-label">npm-зависимости без использования</div>
+              <span className="muted small"> · {deps.length}</span>
+            </h3>
+            <ul className="dead-list">
+              {deps.map((d) => (
+                <li key={`${d.abs}:${d.name}`}>
+                  <span className="dead-tag">{d.dev ? 'dev' : 'prod'}</span>
+                  <code>{d.name}</code>
+                  <a href={editorLink(d.abs)} className="muted small" title="Открыть в VS Code">
+                    {d.repo}/{d.path}
+                  </a>
+                  {d.only_dead && <span className="muted small">только в недостижимых файлах</span>}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {report.notes.length > 0 && (
+          <ul className="muted small">
+            {report.notes.map((n) => (
+              <li key={n}>{n}</li>
+            ))}
+          </ul>
+        )}
 
         {groups.length === 0 && <p className="muted">Ничего не найдено{query ? ' по фильтру' : ' — весь код используется'}.</p>}
         {groups.map((g) => (
