@@ -96,6 +96,7 @@ Id модуля — `<repo>/<name>` (например `back/auth`, `front/pages/
 | `lore ingest [repo] [--since дата_или_sha] [--dry-run]` | новые коммиты code-реп → черновики записей (`draft,ingested`); маркер в `.lore-state/ingest.toml` (коммитится) |
 | `lore stale [--json]` | модули, чей код менялся после обновления их doc (`updated:` во frontmatter) |
 | `lore dead [-m модуль] [--json]` | мёртвый код в JS/TS-репах: файлы, недостижимые по импортам от точек входа, и экспорты, которые никто не импортирует |
+| `lore api [--unused] [--unmatched] [--json] [-m модуль] [--write]` | HTTP-связи между репами, которых не видно по импортам: вызовы axios/fetch сопоставляются с роутами NestJS; показывает эндпоинты без клиентов и вызовы в никуда, `--write` дописывает связи в `depends_on` клиентских модулей |
 | `lore doctor [--json]` | проверка базы: битый frontmatter, неизвестные модули, висячие `depends_on`, дубли коммитов…; exit 1 при ошибках |
 | `lore install [--claude] [--codex] [--hooks]` | поставить интеграции для агентов; `--hooks` — Stop-хук Claude Code |
 | `lore hook stop` | вызывается хуком: если в репе есть незаписанная работа, просит агента сделать `lore log` |
@@ -139,7 +140,7 @@ args = ["mcp"]
 
 MCP-инструменты: `lore_brief` (с `task` / `files` / `budget`), `lore_which`, `lore_list_modules`,
 `lore_get_module`, `lore_search`, `lore_recent_changes`, `lore_log_change`, `lore_upsert_module`,
-`lore_doctor`, `lore_stale`, `lore_dead`. Имя агента в записях берётся из
+`lore_doctor`, `lore_stale`, `lore_dead`, `lore_api`. Имя агента в записях берётся из
 `--agent` или `LORE_AGENT`, автор — из `git config user.name` context-репы.
 
 ## Разработка

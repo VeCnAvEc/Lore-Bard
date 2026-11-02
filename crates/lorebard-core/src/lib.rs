@@ -1,6 +1,7 @@
 //! Core of lore: a git-backed, markdown knowledge base that keeps the context
 //! of a multi-repo application for AI agents.
 
+pub mod apilinks;
 pub mod brief;
 pub mod config;
 pub mod deadcode;

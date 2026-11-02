@@ -13,7 +13,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use lorebard_core::brief::{self, BriefOptions};
 use lorebard_core::registry::Registry;
-use lorebard_core::{deadcode, graph, stats, Workspace};
+use lorebard_core::{apilinks, deadcode, graph, stats, Workspace};
 use rust_embed::RustEmbed;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -253,6 +253,7 @@ pub async fn run(projects: Vec<ServedProject>, port: u16, open_browser: bool, sy
         .route("/api/brief", get(brief_md))
         .route("/api/stats", get(stats))
         .route("/api/dead", get(dead))
+        .route("/api/apilinks", get(apilinks))
         .route("/api/sync", get(sync_status).post(sync_now))
         .layer(middleware::from_fn(write_guard))
         .fallback(static_files)
@@ -290,5 +291,12 @@ fn open_url(url: &str) {
 async fn dead(State(s): Shared, Query(q): Params) -> ApiResult {
     let ws = ws(&s, &q)?;
     let report = tokio::task::spawn_blocking(move || deadcode::analyze(&ws)).await??;
+    Ok(Json(serde_json::to_value(report)?))
+}
+
+/// HTTP links between the project's repos; reads the checkouts, so it runs off the async pool.
+async fn apilinks(State(s): Shared, Query(q): Params) -> ApiResult {
+    let ws = ws(&s, &q)?;
+    let report = tokio::task::spawn_blocking(move || apilinks::analyze(&ws)).await??;
     Ok(Json(serde_json::to_value(report)?))
 }

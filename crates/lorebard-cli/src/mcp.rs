@@ -112,6 +112,14 @@ fn tools() -> Value {
             "inputSchema": {"type": "object", "properties": {
                 "module": {"type": "string", "description": "Only this module id (and its submodules)"}
             }}
+        },
+        {
+            "name": "lore_api",
+            "description": "HTTP dependencies between repos, which imports can't show: client call → backend route with file:line, routes no client calls, client calls that hit no route. Use it before changing an endpoint or a client call.",
+            "inputSchema": {"type": "object", "properties": {
+                "module": {"type": "string", "description": "Only this module id (and its submodules)"},
+                "view": {"type": "string", "enum": ["all", "unused", "unmatched"]}
+            }}
         }
     ])
 }
@@ -238,6 +246,11 @@ fn call_tool(name: &str, args: &Value, project: Option<&str>) -> Result<String> 
         "lore_doctor" => Ok(lorebard_core::health::run(&ws)?.render(50)),
         "lore_stale" => crate::maint::stale_report(&ws),
         "lore_dead" => crate::maint::dead_report(&ws, str_arg(args, "module")),
+        "lore_api" => {
+            let view = str_arg(args, "view").unwrap_or("all");
+            let view = crate::apicmd::View { unused: view == "unused", unmatched: view == "unmatched" };
+            crate::apicmd::report(&ws, view, str_arg(args, "module"))
+        }
         _ => anyhow::bail!("unknown tool `{name}`"),
     }
 }

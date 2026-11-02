@@ -19,7 +19,7 @@ import {
 } from '@xyflow/react'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import Bard from './Bard'
-import { deadByModule, editorLink, repoColor, type DeadCount, type DeadReport, type Graph, type GraphEdge, type GraphNode, type Repo } from './api'
+import { api, deadByModule, editorLink, repoColor, type ApiLink, type ApiReport, type DeadCount, type DeadReport, type Graph, type GraphEdge, type GraphNode, type Repo } from './api'
 import { entriesWord } from './insights'
 import TimelineSlider, { type Range } from './TimelineSlider'
 
@@ -30,7 +30,8 @@ const GROUP_HEADER = 26
 const HOT_DAYS = 7
 /** Below this zoom hovering a node does nothing (nodes are too small to aim at). */
 const HOVER_MIN_ZOOM = 0.6
-const NO_DEAD: DeadCount = { files: 0, exports: 0 }
+const NO_DEAD: DeadCount = { files: 0, exports: 0, endpoints: 0 }
+const deadTotal = (d: DeadCount) => d.files + d.exports + d.endpoints
 const HOVER_LEAVE_MS = 400
 const HOVER_SWITCH_MS = 150
 
@@ -116,9 +117,9 @@ function ModuleNode({ data }: NodeProps) {
           устарел
         </span>
       )}
-      {d.dead && d.dead.files + d.dead.exports > 0 && (
-        <span className="gnode-dead" title={`Не используется: файлов — ${d.dead.files}, экспортов — ${d.dead.exports}`}>
-          ☠ {d.dead.files + d.dead.exports}
+      {d.dead && deadTotal(d.dead) > 0 && (
+        <span className="gnode-dead" title={`Не используется: файлов — ${d.dead.files}, экспортов — ${d.dead.exports}, эндпоинтов — ${d.dead.endpoints}`}>
+          ☠ {deadTotal(d.dead)}
         </span>
       )}
       {d.inRange !== undefined
@@ -294,12 +295,64 @@ export default function GraphView(props: Props) {
   }
   return (
     <ReactFlowProvider>
-      <Flow {...props} />
+      <ApiLayer {...props} />
     </ReactFlowProvider>
   )
 }
 
-function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, deadLoading, onToggleDead, onShowDead }: Props) {
+/** The graph with the HTTP links found in the code that `depends_on` doesn't hold yet. */
+function withApiEdges(graph: Graph, report: ApiReport): Graph {
+  const ids = new Set(graph.nodes.map((n) => n.id))
+  const have = new Set(graph.edges.map((e) => `${e.source}>${e.target}`))
+  const extra: GraphEdge[] = []
+  for (const { client_module: source, server_module: target } of report.links) {
+    if (!source || !target || !ids.has(source) || !ids.has(target)) continue
+    const key = `${source}>${target}`
+    if (have.has(key)) continue
+    have.add(key)
+    extra.push({ source, target })
+  }
+  return extra.length ? { ...graph, edges: [...graph.edges, ...extra] } : graph
+}
+
+/**
+ * The HTTP overlay. The scan reads the linked checkouts, so it runs once when switched on and never
+ * on hover; edges it adds go through the same cached edge objects as any other. Links already
+ * written with `lore api --write` are ordinary `depends_on` edges and are drawn without it.
+ */
+function ApiLayer(props: Props) {
+  const { graph, storageKey } = props
+  const key = `${storageKey}:api`
+  const [on, setOn] = useState<boolean>(() => load(key, false))
+  const [report, setReport] = useState<ApiReport | null>(null)
+  const [loading, setLoading] = useState(false)
+  useEffect(() => setReport(null), [storageKey])
+  useEffect(() => {
+    if (!on || report) return
+    let live = true
+    setLoading(true)
+    api
+      .apiLinks()
+      .then((r) => live && setReport(r))
+      .catch(() => live && setOn(false))
+      .finally(() => live && setLoading(false))
+    return () => {
+      live = false
+    }
+  }, [on, report, storageKey])
+  const shown = useMemo(() => (on && report ? withApiEdges(graph, report) : graph), [on, report, graph])
+  const toggle = useCallback(() => {
+    setOn((v) => {
+      save(key, !v)
+      return !v
+    })
+  }, [key])
+  return <Flow {...props} graph={shown} apiLinks={on ? (report?.links ?? null) : null} apiLoading={on && loading} onToggleApi={toggle} apiOn={on} />
+}
+
+type FlowProps = Props & { apiLinks: ApiLink[] | null; apiLoading: boolean; apiOn: boolean; onToggleApi: () => void }
+
+function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, deadLoading, onToggleDead, onShowDead, apiLinks, apiLoading, apiOn, onToggleApi }: FlowProps) {
   const rf = useReactFlow()
   const wrapRef = usePinchZoom(rf)
   const [dir, setDir] = useState<Dir>(() => load(`${storageKey}:dir`, 'LR'))
@@ -511,7 +564,7 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
         const inRange = rangeCounts?.get(n.id)
         const time = rangeCounts ? (inRange ? 't-in' : 't-out') : ''
         const deadCount = deadCounts ? (deadCounts.get(n.id) ?? NO_DEAD) : undefined
-        const deadCls = deadCount ? (deadCount.files + deadCount.exports > 0 ? 'd-yes' : 'd-no') : ''
+        const deadCls = deadCount ? (deadTotal(deadCount) > 0 ? 'd-yes' : 'd-no') : ''
         const full = [cls, time, deadCls, n.id === selected && 'is-selected'].filter(Boolean).join(' ')
         const data = n.data as ModuleData
         if (full === (n.className ?? '') && data.inRange === inRange && data.dead === deadCount) return n
@@ -654,6 +707,13 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
         >
           {deadLoading ? '☠ Ищу…' : dead ? '☠ Скрыть мёртвый код' : '☠ Мёртвый код'}
         </button>
+        <button
+          className={apiOn ? 'on' : ''}
+          onClick={onToggleApi}
+          title="Показать HTTP-вызовы между репами, найденные в коде. Чтобы связи были видны без чекаутов, запишите их: lore api --write"
+        >
+          {apiLoading ? '⇄ Ищу…' : apiOn ? '⇄ Скрыть HTTP-связи' : '⇄ HTTP-связи'}
+        </button>
         <button onClick={toggleDir} title="Направление раскладки">
           {dir === 'LR' ? '→ Слева направо' : '↓ Сверху вниз'}
         </button>
@@ -667,7 +727,7 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
         </button>
       </Panel>
 
-      {focusNode && <RelationsCard node={focusNode} uses={rel.uses} usedBy={rel.usedBy} graph={graph} repos={repos} onSelect={onSelect} dead={dead} onShowDead={onShowDead} onPointerHold={holdHover} onPointerRelease={() => hoverTo(null)} />}
+      {focusNode && <RelationsCard node={focusNode} uses={rel.uses} usedBy={rel.usedBy} graph={graph} repos={repos} onSelect={onSelect} dead={dead} onShowDead={onShowDead} apiLinks={apiLinks} onPointerHold={holdHover} onPointerRelease={() => hoverTo(null)} />}
 
       <Panel position="bottom-left" className={`graph-legend ${legendOpen ? 'open' : ''}`}>
         {legendOpen && (
@@ -679,7 +739,7 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
               <i className="lg-line" style={{ background: IN_COLOR }} /> используется в
             </div>
             <div>
-              <i className="lg-line dashed" /> связь между репами
+              <i className="lg-line dashed" /> связь между репами, в том числе по HTTP
             </div>
             <div className="muted">A → B: модуль A зависит от B</div>
             <div className="muted">Два пальца — двигать · щипок / Ctrl+колесо — зум</div>
@@ -706,10 +766,11 @@ function RelationsCard(props: {
   onSelect: (id: string) => void
   dead: DeadReport | null
   onShowDead: () => void
+  apiLinks: ApiLink[] | null
   onPointerHold: () => void
   onPointerRelease: () => void
 }) {
-  const { node, uses, usedBy, graph, repos, onSelect, dead, onShowDead, onPointerHold, onPointerRelease } = props
+  const { node, uses, usedBy, graph, repos, onSelect, dead, onShowDead, apiLinks, onPointerHold, onPointerRelease } = props
   const title = (id: string) => graph.nodes.find((n) => n.id === id)?.title ?? id
   const list = (ids: Set<string>, color: string, empty: string) => {
     const sorted = [...ids].sort((a, b) => Number(isBase(graph, a)) - Number(isBase(graph, b)) || a.localeCompare(b))
@@ -747,8 +808,40 @@ function RelationsCard(props: {
         <div className="rel-label">← Используется в · {usedBy.size}</div>
         {list(usedBy, IN_COLOR, 'Никто не использует')}
       </div>
+      {apiLinks && <ApiSection id={node.id} links={apiLinks} />}
       {dead && <DeadSection id={node.id} dead={dead} onShowAll={onShowDead} />}
     </Panel>
+  )
+}
+
+const API_PREVIEW = 12
+
+/** The focused module's HTTP calls, both ways, in the relations card. */
+function ApiSection({ id, links }: { id: string; links: ApiLink[] }) {
+  const items = useMemo(() => {
+    const seen = new Map<string, { key: string; label: string; hint: string; href: string }>()
+    for (const l of links) {
+      const out = l.client_module === id
+      if (!out && l.server_module !== id) continue
+      const key = `${out ? '→' : '←'} ${l.method} ${l.path}`
+      if (!seen.has(key)) seen.set(key, { key, label: key, hint: (out ? l.server_module : l.client_module) ?? (out ? l.server_repo : l.client_repo), href: editorLink(l.abs, l.line) })
+    }
+    return [...seen.values()]
+  }, [id, links])
+  if (items.length === 0) return null
+  return (
+    <div className="rel-section">
+      <div className="rel-label">⇄ HTTP · {items.length}</div>
+      <div className="rel-list">
+        {items.slice(0, API_PREVIEW).map((it) => (
+          <a key={it.key} className="rel-item" href={it.href} title="Открыть вызов в VS Code">
+            <span className="rel-title">{it.label}</span>
+            <span className="rel-id">{it.hint}</span>
+          </a>
+        ))}
+        {items.length > API_PREVIEW && <div className="muted small">ещё {items.length - API_PREVIEW} — lore api -m {id}</div>}
+      </div>
+    </div>
   )
 }
 
@@ -762,6 +855,9 @@ function DeadSection({ id, dead, onShowAll }: { id: string; dead: DeadReport; on
     ...dead.exports
       .filter((e) => inside(e.module))
       .map((e) => ({ key: `${e.abs}:${e.line}:${e.name}`, label: e.name, hint: `${e.path.split('/').pop()}:${e.line}`, href: editorLink(e.abs, e.line) })),
+    ...dead.endpoints
+      .filter((e) => inside(e.module) && !e.external)
+      .map((e) => ({ key: `${e.abs}:${e.line}:${e.method}:${e.path}`, label: `${e.method} ${e.path}`, hint: `${e.file.split('/').pop()}:${e.line}`, href: editorLink(e.abs, e.line) })),
   ]
   return (
     <div className="rel-section rel-dead">

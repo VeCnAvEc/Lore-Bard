@@ -48,17 +48,36 @@ export type Stats = {
 export type DeadFile = { repo: string; path: string; abs: string; module: string | null; lines: number }
 export type DeadExport = { repo: string; path: string; abs: string; module: string | null; name: string; kind: string; line: number }
 export type DeadRepo = { name: string; files: number; entries: number; skipped: string | null }
-export type DeadReport = { repos: DeadRepo[]; files: DeadFile[]; exports: DeadExport[] }
-export type DeadCount = { files: number; exports: number }
+/** A route no linked client calls; `external` says why outsiders may call it (webhook, public, …). */
+export type DeadEndpoint = { repo: string; module: string | null; method: string; path: string; handler: string; file: string; abs: string; line: number; external: string | null }
+export type DeadReport = { repos: DeadRepo[]; files: DeadFile[]; exports: DeadExport[]; endpoints: DeadEndpoint[] }
+export type DeadCount = { files: number; exports: number; endpoints: number }
 
-/** Dead-code counts per module id. */
+/** Dead-code counts per module id; endpoints that may serve outside callers don't count. */
 export function deadByModule(r: DeadReport): Map<string, DeadCount> {
   const out = new Map<string, DeadCount>()
-  const slot = (m: string) => out.get(m) ?? out.set(m, { files: 0, exports: 0 }).get(m)!
+  const slot = (m: string) => out.get(m) ?? out.set(m, { files: 0, exports: 0, endpoints: 0 }).get(m)!
   for (const f of r.files) if (f.module) slot(f.module).files++
   for (const e of r.exports) if (e.module) slot(e.module).exports++
+  for (const e of r.endpoints) if (e.module && !e.external) slot(e.module).endpoints++
   return out
 }
+
+export type ApiLink = {
+  client_repo: string
+  client_module: string | null
+  server_repo: string
+  server_module: string | null
+  method: string
+  path: string
+  call: string
+  file: string
+  abs: string
+  line: number
+  route_file: string
+  route_line: number
+}
+export type ApiReport = { links: ApiLink[] }
 
 /** Opens the file at a line in the local VS Code. */
 export const editorLink = (abs: string, line = 1) => `vscode://file/${abs}:${line}`
@@ -173,6 +192,7 @@ export const api = {
   brief: (modules: string[]) => get<{ markdown: string }>(`/api/brief?module=${q(modules.join(','))}`),
   stats: () => get<Stats>('/api/stats'),
   dead: () => get<DeadReport>('/api/dead'),
+  apiLinks: () => get<ApiReport>('/api/apilinks'),
   syncStatus: () => get<SyncStatus>('/api/sync'),
   syncNow: () => send<SyncStatus>('POST', '/api/sync'),
 }

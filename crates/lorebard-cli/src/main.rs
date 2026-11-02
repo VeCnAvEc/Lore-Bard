@@ -1,4 +1,5 @@
 mod api_write;
+mod apicmd;
 mod autosync;
 mod context;
 mod git;
@@ -169,6 +170,23 @@ enum Cmd {
         module: Option<String>,
         #[arg(long)]
         json: bool,
+    },
+    /// HTTP links between repos: which client calls which route, unused endpoints, unmatched calls
+    Api {
+        /// Only unused endpoints
+        #[arg(long)]
+        unused: bool,
+        /// Only client calls that match no route
+        #[arg(long)]
+        unmatched: bool,
+        #[arg(long)]
+        json: bool,
+        /// Only this module (and its submodules)
+        #[arg(short, long)]
+        module: Option<String>,
+        /// Add the links to the client modules' `depends_on` (never removes)
+        #[arg(long)]
+        write: bool,
     },
     /// Check the knowledge base for problems (exit code 1 on errors)
     Doctor {
@@ -413,6 +431,9 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Ingest { repo, since, limit, dry_run } => maint::ingest(project, repo, since, limit, dry_run),
         Cmd::Stale { json } => maint::stale_cmd(project, json),
         Cmd::Dead { module, json } => maint::dead_cmd(project, module.as_deref(), json),
+        Cmd::Api { unused, unmatched, json, module, write } => {
+            apicmd::run(project, apicmd::View { unused, unmatched }, json, module.as_deref(), write)
+        }
         Cmd::Doctor { json } => maint::doctor(project, json),
         Cmd::Hook { cmd: HookCmd::Stop } => {
             hook::stop(project);

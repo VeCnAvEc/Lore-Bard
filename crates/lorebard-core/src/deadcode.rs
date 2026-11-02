@@ -11,6 +11,8 @@
 //! unused. The analysis is static and heuristic — names resolved at runtime (DI by string, reflection)
 //! are invisible to it, so findings are leads to check, not orders to delete.
 
+use crate::apilinks::UnusedEndpoint;
+use crate::model::Module;
 use crate::Workspace;
 use anyhow::Result;
 use serde::Serialize;
@@ -102,6 +104,8 @@ pub struct DeadReport {
     pub repos: Vec<RepoScan>,
     pub files: Vec<DeadFile>,
     pub exports: Vec<DeadExport>,
+    /// HTTP routes no linked client calls; see [`crate::apilinks`].
+    pub endpoints: Vec<UnusedEndpoint>,
 }
 
 pub fn analyze(ws: &Workspace) -> Result<DeadReport> {
@@ -113,20 +117,8 @@ pub fn analyze(ws: &Workspace) -> Result<DeadReport> {
             report.repos.push(skip("нет локального пути"));
             continue;
         };
-        let owners: Vec<(String, String)> = modules
-            .iter()
-            .filter(|m| {
-                m.meta.repo.as_deref() == Some(repo.name.as_str()) || m.meta.id.starts_with(&format!("{}/", repo.name))
-            })
-            .flat_map(|m| m.meta.paths.iter().map(|p| (p.trim_end_matches('/').to_string(), m.meta.id.clone())))
-            .collect();
-        let owner = |path: &str| {
-            owners
-                .iter()
-                .filter(|(p, _)| path == p || path.starts_with(&format!("{p}/")))
-                .max_by_key(|(p, _)| p.len())
-                .map(|(_, id)| id.clone())
-        };
+        let owners = Owners::new(&modules, &repo.name);
+        let owner = |path: &str| owners.owner(path);
         let scan = analyze_repo(&root);
         let abs = |p: &str| root.join(p).to_string_lossy().replace('\\', "/");
         if scan.files == 0 {
@@ -158,7 +150,31 @@ pub fn analyze(ws: &Workspace) -> Result<DeadReport> {
             });
         }
     }
+    report.endpoints = crate::apilinks::analyze(ws)?.unused;
     Ok(report)
+}
+
+/// Which module of a repo owns a repo-relative path: the longest matching `paths` prefix wins.
+pub(crate) struct Owners(Vec<(String, String)>);
+
+impl Owners {
+    pub(crate) fn new(modules: &[Module], repo: &str) -> Self {
+        Self(
+            modules
+                .iter()
+                .filter(|m| m.meta.repo.as_deref() == Some(repo) || m.meta.id.starts_with(&format!("{repo}/")))
+                .flat_map(|m| m.meta.paths.iter().map(|p| (p.trim_end_matches('/').to_string(), m.meta.id.clone())))
+                .collect(),
+        )
+    }
+
+    pub(crate) fn owner(&self, path: &str) -> Option<String> {
+        self.0
+            .iter()
+            .filter(|(p, _)| path == p || path.starts_with(&format!("{p}/")))
+            .max_by_key(|(p, _)| p.len())
+            .map(|(_, id)| id.clone())
+    }
 }
 
 #[derive(Debug, Default)]
@@ -300,7 +316,7 @@ fn is_test(path: &str) -> bool {
 }
 
 /// Repo-relative `a/b.ts` paths of every non-test source file.
-fn source_files(root: &Path) -> Vec<String> {
+pub(crate) fn source_files(root: &Path) -> Vec<String> {
     let mut out: Vec<String> = walkdir::WalkDir::new(root)
         .into_iter()
         .filter_entry(|e| {
@@ -480,7 +496,7 @@ fn normalize(p: &str) -> String {
 }
 
 /// Replaces comments with spaces (newlines kept, so line numbers survive); strings stay intact.
-fn strip_comments(text: &str) -> String {
+pub(crate) fn strip_comments(text: &str) -> String {
     let b: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
@@ -526,7 +542,7 @@ fn strip_comments(text: &str) -> String {
     out
 }
 
-fn is_ident(c: char) -> bool {
+pub(crate) fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
@@ -542,7 +558,7 @@ fn word_count(code: &str, name: &str) -> usize {
 }
 
 /// Positions of `kw` as a keyword (not part of an identifier or a property access).
-fn keyword_at(code: &str, kw: &str) -> Vec<usize> {
+pub(crate) fn keyword_at(code: &str, kw: &str) -> Vec<usize> {
     code.match_indices(kw)
         .map(|(i, _)| i)
         .filter(|i| {
@@ -575,7 +591,7 @@ fn clause_names(body: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn line_of(code: &str, pos: usize) -> usize {
+pub(crate) fn line_of(code: &str, pos: usize) -> usize {
     code[..pos].matches('\n').count() + 1
 }
 
