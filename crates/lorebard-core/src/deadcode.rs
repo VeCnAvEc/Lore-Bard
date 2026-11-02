@@ -17,8 +17,8 @@ use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
 
-const SOURCE_EXT: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"];
-const SKIP_DIRS: &[&str] =
+pub(crate) const SOURCE_EXT: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"];
+pub(crate) const SKIP_DIRS: &[&str] =
     &["node_modules", "dist", "build", "out", ".next", "coverage", "vendor", ".turbo", ".output", "storybook-static"];
 const ENTRY_DIRS: &[&str] = &[
     "migrations",
@@ -66,7 +66,7 @@ const DEFAULT_ENTRIES: &[&str] = &[
     "instrumentation",
     "src/instrumentation",
 ];
-const MAX_FILE_BYTES: u64 = 1024 * 1024;
+pub(crate) const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DeadFile {
@@ -97,11 +97,29 @@ pub struct RepoScan {
     pub skipped: Option<String>,
 }
 
+/// A package in `package.json` that nothing uses.
+#[derive(Debug, Clone, Serialize)]
+pub struct DeadDep {
+    pub repo: String,
+    /// Repo-relative path of the `package.json`.
+    pub path: String,
+    pub abs: String,
+    pub module: Option<String>,
+    pub name: String,
+    pub version: String,
+    pub dev: bool,
+    /// Imported, but only from unreachable files.
+    pub only_dead: bool,
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct DeadReport {
     pub repos: Vec<RepoScan>,
     pub files: Vec<DeadFile>,
     pub exports: Vec<DeadExport>,
+    pub deps: Vec<DeadDep>,
+    /// Limits of the analysis worth saying out loud, such as dynamic loading in Python.
+    pub notes: Vec<String>,
 }
 
 pub fn analyze(ws: &Workspace) -> Result<DeadReport> {
@@ -127,10 +145,37 @@ pub fn analyze(ws: &Workspace) -> Result<DeadReport> {
                 .max_by_key(|(p, _)| p.len())
                 .map(|(_, id)| id.clone())
         };
-        let scan = analyze_repo(&root);
+        let mut scan = analyze_repo(&root);
+        let python = crate::deadpy::analyze_repo(&root);
         let abs = |p: &str| root.join(p).to_string_lossy().replace('\\', "/");
+        if scan.entries > 0 {
+            let dead: HashSet<&str> = scan.dead_files.iter().map(|(p, _)| p.as_str()).collect();
+            for d in crate::deadnpm::unused(&root, &dead) {
+                report.deps.push(DeadDep {
+                    repo: repo.name.clone(),
+                    abs: abs(&d.manifest),
+                    module: owner(&d.manifest),
+                    path: d.manifest,
+                    name: d.name,
+                    version: d.version,
+                    dev: d.dev,
+                    only_dead: d.only_dead,
+                });
+            }
+        }
+        if python.result.files > 0 {
+            // JS without entry points can't be judged, but must not sink the Python next to it.
+            if scan.entries == 0 {
+                scan = RepoResult::default();
+            }
+            scan.files += python.result.files;
+            scan.entries += python.result.entries;
+            scan.dead_files.extend(python.result.dead_files);
+            scan.dead_exports.extend(python.result.dead_exports);
+            report.notes.push(python_note(&repo.name, &python.dynamic));
+        }
         if scan.files == 0 {
-            report.repos.push(skip("нет JS/TS-файлов"));
+            report.repos.push(skip("нет JS/TS- и Python-файлов"));
             continue;
         }
         if scan.entries == 0 {
@@ -159,6 +204,22 @@ pub fn analyze(ws: &Workspace) -> Result<DeadReport> {
         }
     }
     Ok(report)
+}
+
+fn python_note(repo: &str, dynamic: &[String]) -> String {
+    const SHOWN: usize = 5;
+    let base = "динамическая загрузка не прослеживается";
+    if dynamic.is_empty() {
+        return format!(
+            "{repo}: Python — {base}; мест с вычисляемым импортом не нашёл, но getattr и вызовы снаружи тоже не видны"
+        );
+    }
+    let more = dynamic.len().saturating_sub(SHOWN);
+    let tail = if more > 0 { format!(" и ещё {more}") } else { String::new() };
+    let shown = dynamic[..dynamic.len().min(SHOWN)].join(", ");
+    format!(
+        "{repo}: Python — {base}; импорт по вычисляемому имени: {shown}{tail}. То, что грузится там, может быть живым"
+    )
 }
 
 #[derive(Debug, Default)]
@@ -317,7 +378,7 @@ fn source_files(root: &Path) -> Vec<String> {
     out
 }
 
-fn read_json(path: &Path) -> Option<serde_json::Value> {
+pub(crate) fn read_json(path: &Path) -> Option<serde_json::Value> {
     let text = std::fs::read_to_string(path).ok()?;
     let code = strip_comments(&text);
     // tsconfig allows trailing commas.
@@ -465,7 +526,7 @@ impl<'a> Resolver<'a> {
 }
 
 /// Resolves `.` and `..` in a `/`-separated relative path.
-fn normalize(p: &str) -> String {
+pub(crate) fn normalize(p: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
     for seg in p.split(['/', '\\']) {
         match seg {
@@ -531,7 +592,7 @@ fn is_ident(c: char) -> bool {
 }
 
 /// Occurrences of `name` as a whole identifier.
-fn word_count(code: &str, name: &str) -> usize {
+pub(crate) fn word_count(code: &str, name: &str) -> usize {
     code.match_indices(name)
         .filter(|(i, _)| {
             let before = code[..*i].chars().next_back();
@@ -575,7 +636,7 @@ fn clause_names(body: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn line_of(code: &str, pos: usize) -> usize {
+pub(crate) fn line_of(code: &str, pos: usize) -> usize {
     code[..pos].matches('\n').count() + 1
 }
 

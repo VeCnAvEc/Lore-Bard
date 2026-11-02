@@ -4,6 +4,8 @@
 pub mod brief;
 pub mod config;
 pub mod deadcode;
+pub mod deadnpm;
+pub mod deadpy;
 pub mod focus;
 pub mod frontmatter;
 pub mod gitlog;
@@ -17,6 +19,7 @@ pub mod scan;
 pub mod search;
 pub mod stale;
 pub mod stats;
+pub mod usage;
 pub mod util;
 pub mod workspace;
 

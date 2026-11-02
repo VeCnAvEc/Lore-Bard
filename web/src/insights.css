@@ -166,6 +166,9 @@
   background: var(--bg-3); color: var(--muted); min-width: 62px; text-align: center;
 }
 .dead-tag.file { background: color-mix(in srgb, var(--dead) 22%, transparent); color: var(--dead); }
+.usage-table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+.usage-table th, .usage-table td { padding: 4px 8px; text-align: right; border-bottom: 1px solid var(--line); }
+.usage-table th:first-child, .usage-table td:first-child { text-align: left; }
 
 /* graph overlay */
 .gnode-dead {

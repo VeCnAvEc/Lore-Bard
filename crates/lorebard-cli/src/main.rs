@@ -162,11 +162,22 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Find unused code in the linked JS/TS repos: unreachable files and exports nobody imports
+    /// Find unused code in the linked JS/TS and Python repos: unreachable files, names nobody imports, unused npm packages
     Dead {
         /// Only this module (and its submodules)
         #[arg(short, long)]
         module: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compare Claude Code sessions with and without lore, from the local transcripts (read-only)
+    Usage {
+        /// Only sessions active in the last N days
+        #[arg(long)]
+        days: Option<u32>,
+        /// Claude directory with `projects/` (default: $LORE_CLAUDE_HOME or ~/.claude)
+        #[arg(long)]
+        home: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },
@@ -413,6 +424,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Ingest { repo, since, limit, dry_run } => maint::ingest(project, repo, since, limit, dry_run),
         Cmd::Stale { json } => maint::stale_cmd(project, json),
         Cmd::Dead { module, json } => maint::dead_cmd(project, module.as_deref(), json),
+        Cmd::Usage { days, home, json } => maint::usage_cmd(project, days, home.as_deref(), json),
         Cmd::Doctor { json } => maint::doctor(project, json),
         Cmd::Hook { cmd: HookCmd::Stop } => {
             hook::stop(project);

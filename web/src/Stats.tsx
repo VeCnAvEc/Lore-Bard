@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { api, KIND_COLORS, repoColor, type Count, type Repo, type Stats as StatsData } from './api'
 import { day, entriesWord, tipStyle, weekSpan } from './insights'
+import UsageCard from './UsageCard'
 import './insights.css'
 
 const RECENT_WEEKS = 26
@@ -86,6 +87,8 @@ export default function Stats({ repos, version, onOpen }: { repos: Repo[]; versi
           </p>
           <Connected data={data} repos={repos} onOpen={onOpen} />
         </section>
+
+        <UsageCard />
       </div>
     </div>
   )

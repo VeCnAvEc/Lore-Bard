@@ -48,7 +48,32 @@ export type Stats = {
 export type DeadFile = { repo: string; path: string; abs: string; module: string | null; lines: number }
 export type DeadExport = { repo: string; path: string; abs: string; module: string | null; name: string; kind: string; line: number }
 export type DeadRepo = { name: string; files: number; entries: number; skipped: string | null }
-export type DeadReport = { repos: DeadRepo[]; files: DeadFile[]; exports: DeadExport[] }
+export type DeadDep = { repo: string; path: string; abs: string; module: string | null; name: string; version: string; dev: boolean; only_dead: boolean }
+export type DeadReport = { repos: DeadRepo[]; files: DeadFile[]; exports: DeadExport[]; deps: DeadDep[]; notes: string[] }
+export type UsageGroup = {
+  sessions: number
+  median_tokens: number
+  mean_tokens: number
+  median_weighted_input: number
+  mean_weighted_input: number
+  median_output: number
+  mean_tool_calls: number
+  mean_grep: number
+  mean_glob: number
+  mean_read: number
+}
+export type UsageCohort = {
+  with_lore: UsageGroup
+  without_lore: UsageGroup
+  comparison: { median_tokens_pct: number; median_weighted_input_pct: number; mean_search_calls_pct: number } | null
+  refused: string | null
+}
+export type Usage = {
+  sessions: UsageCohort
+  threads: UsageCohort
+  overhead: { lore_calls: number; result_tokens_est: number; tokens_per_session_est: number; share_of_new_input_pct: number | null }
+  caveats: string[]
+}
 export type DeadCount = { files: number; exports: number }
 
 /** Dead-code counts per module id. */
@@ -173,6 +198,7 @@ export const api = {
   brief: (modules: string[]) => get<{ markdown: string }>(`/api/brief?module=${q(modules.join(','))}`),
   stats: () => get<Stats>('/api/stats'),
   dead: () => get<DeadReport>('/api/dead'),
+  usage: () => get<Usage>('/api/usage'),
   syncStatus: () => get<SyncStatus>('/api/sync'),
   syncNow: () => send<SyncStatus>('POST', '/api/sync'),
 }
