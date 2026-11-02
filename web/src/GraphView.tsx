@@ -19,8 +19,9 @@ import {
 } from '@xyflow/react'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import Bard from './Bard'
-import { deadByModule, editorLink, repoColor, type DeadCount, type DeadReport, type Graph, type GraphEdge, type GraphNode, type Repo } from './api'
+import { deadByModule, editorLink, openRisksByModule, repoColor, type DeadCount, type DeadReport, type Graph, type GraphEdge, type GraphNode, type Repo, type Risk, type RiskSeverity } from './api'
 import { entriesWord } from './insights'
+import { locationHref, SEVERITY_LABEL } from './Risks'
 import TimelineSlider, { type Range } from './TimelineSlider'
 
 const NODE_W = 196
@@ -74,6 +75,9 @@ type ModuleData = {
   inRange?: number
   /** Unused files / exports found in the module; undefined while the dead-code view is off. */
   dead?: DeadCount
+  /** Open risks of the module and the worst severity among them; undefined when it has none. */
+  riskCount?: number
+  riskTop?: RiskSeverity
 }
 
 type RepoData = { label: string; color: string; count: number }
@@ -119,6 +123,11 @@ function ModuleNode({ data }: NodeProps) {
       {d.dead && d.dead.files + d.dead.exports > 0 && (
         <span className="gnode-dead" title={`Не используется: файлов — ${d.dead.files}, экспортов — ${d.dead.exports}`}>
           ☠ {d.dead.files + d.dead.exports}
+        </span>
+      )}
+      {d.riskCount && (
+        <span className={`gnode-risk sev-${d.riskTop}`} title={`Открытых рисков: ${d.riskCount}, худший — ${SEVERITY_LABEL[d.riskTop!]}`}>
+          ⚠ {d.riskCount}
         </span>
       )}
       {d.inRange !== undefined
@@ -279,6 +288,9 @@ type Props = {
   onShowDead: () => void
   deadLoading: boolean
   onToggleDead: () => void
+  /** All risks of the project, while loaded. */
+  risks: Risk[] | null
+  onShowRisks: () => void
 }
 
 export default function GraphView(props: Props) {
@@ -299,7 +311,7 @@ export default function GraphView(props: Props) {
   )
 }
 
-function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, deadLoading, onToggleDead, onShowDead }: Props) {
+function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, deadLoading, onToggleDead, onShowDead, risks, onShowRisks }: Props) {
   const rf = useReactFlow()
   const wrapRef = usePinchZoom(rf)
   const [dir, setDir] = useState<Dir>(() => load(`${storageKey}:dir`, 'LR'))
@@ -490,6 +502,7 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
   }, [focus, graph.edges])
 
   const deadCounts = useMemo(() => (dead ? deadByModule(dead) : null), [dead])
+  const moduleRisks = useMemo(() => openRisksByModule(risks ?? []), [risks])
 
   // Dimming the rest of the graph is one class on the wrapper (.has-focus), so hovering touches only
   // the focused module and its neighbours instead of re-rendering every node and edge.
@@ -514,10 +527,14 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
         const deadCls = deadCount ? (deadCount.files + deadCount.exports > 0 ? 'd-yes' : 'd-no') : ''
         const full = [cls, time, deadCls, n.id === selected && 'is-selected'].filter(Boolean).join(' ')
         const data = n.data as ModuleData
-        if (full === (n.className ?? '') && data.inRange === inRange && data.dead === deadCount) return n
-        return { ...n, className: full, data: { ...data, inRange, dead: deadCount } }
+        // Compared by value: a refetch of the risks must not touch nodes whose badge stays the same.
+        const open = moduleRisks.get(n.id)
+        const riskCount = open?.length
+        const riskTop = open?.[0].severity
+        if (full === (n.className ?? '') && data.inRange === inRange && data.dead === deadCount && data.riskCount === riskCount && data.riskTop === riskTop) return n
+        return { ...n, className: full, data: { ...data, inRange, dead: deadCount, riskCount, riskTop } }
       }),
-    [nodes, selected, focus, rel, rangeCounts, deadCounts],
+    [nodes, selected, focus, rel, rangeCounts, deadCounts, moduleRisks],
   )
 
   // Edge objects are cached by id and state: React Flow re-renders only edges whose object changed,
@@ -667,7 +684,7 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
         </button>
       </Panel>
 
-      {focusNode && <RelationsCard node={focusNode} uses={rel.uses} usedBy={rel.usedBy} graph={graph} repos={repos} onSelect={onSelect} dead={dead} onShowDead={onShowDead} onPointerHold={holdHover} onPointerRelease={() => hoverTo(null)} />}
+      {focusNode && <RelationsCard node={focusNode} uses={rel.uses} usedBy={rel.usedBy} graph={graph} repos={repos} onSelect={onSelect} dead={dead} onShowDead={onShowDead} risks={moduleRisks.get(focusNode.id)} onShowRisks={onShowRisks} onPointerHold={holdHover} onPointerRelease={() => hoverTo(null)} />}
 
       <Panel position="bottom-left" className={`graph-legend ${legendOpen ? 'open' : ''}`}>
         {legendOpen && (
@@ -706,10 +723,12 @@ function RelationsCard(props: {
   onSelect: (id: string) => void
   dead: DeadReport | null
   onShowDead: () => void
+  risks: Risk[] | undefined
+  onShowRisks: () => void
   onPointerHold: () => void
   onPointerRelease: () => void
 }) {
-  const { node, uses, usedBy, graph, repos, onSelect, dead, onShowDead, onPointerHold, onPointerRelease } = props
+  const { node, uses, usedBy, graph, repos, onSelect, dead, onShowDead, risks, onShowRisks, onPointerHold, onPointerRelease } = props
   const title = (id: string) => graph.nodes.find((n) => n.id === id)?.title ?? id
   const list = (ids: Set<string>, color: string, empty: string) => {
     const sorted = [...ids].sort((a, b) => Number(isBase(graph, a)) - Number(isBase(graph, b)) || a.localeCompare(b))
@@ -747,8 +766,47 @@ function RelationsCard(props: {
         <div className="rel-label">← Используется в · {usedBy.size}</div>
         {list(usedBy, IN_COLOR, 'Никто не использует')}
       </div>
+      {risks && <RiskSection risks={risks} onShowAll={onShowRisks} />}
       {dead && <DeadSection id={node.id} dead={dead} onShowAll={onShowDead} />}
     </Panel>
+  )
+}
+
+const RISK_PREVIEW = 6
+
+/** The focused module's open risks, in the relations card; each opens where it is in the code. */
+function RiskSection({ risks, onShowAll }: { risks: Risk[]; onShowAll: () => void }) {
+  return (
+    <div className="rel-section rel-dead rel-risks">
+      <div className="rel-label">⚠ Открытые риски · {risks.length}</div>
+      <div className="rel-list">
+        {risks.slice(0, RISK_PREVIEW).map((r) => {
+          const loc = r.locations[0]
+          const href = loc && locationHref(loc)
+          const hint = `${SEVERITY_LABEL[r.severity]}${loc ? ` · ${loc.path.split('/').pop()}${loc.line ? `:${loc.line}` : ''}` : ''}`
+          const inner = (
+            <>
+              <span className="rel-title">{r.title}</span>
+              <span className="rel-id">{hint}</span>
+            </>
+          )
+          return href ? (
+            <a key={r.id} className="rel-item" href={href} title="Открыть в VS Code">
+              {inner}
+            </a>
+          ) : (
+            <button key={r.id} className="rel-item" onClick={onShowAll} title="Открыть вкладку «Риски»">
+              {inner}
+            </button>
+          )
+        })}
+        {risks.length > RISK_PREVIEW && (
+          <button className="rel-more" onClick={onShowAll}>
+            ещё {risks.length - RISK_PREVIEW} → вкладка «Риски»
+          </button>
+        )}
+      </div>
+    </div>
   )
 }
 

@@ -24,7 +24,11 @@ If the `lore_*` MCP tools are available, prefer them; otherwise use the CLI.
 - `lore search <words>` — ranked search of earlier fixes / explanations ("why is X like this?").
 - `lore module show <id>` — one module doc. `lore brief` — the full map (large; rarely needed).
 
-MCP: `lore_brief` with `task` / `files`, `lore_which`, `lore_search`.
+Focused briefs open with the **open risks** of their modules: verified problems in the code, most
+severe first. Read them before editing — `lore risk show <id>` has the problem, how it shows up
+and what to do. Don't build on top of a critical or high risk without telling the user.
+
+MCP: `lore_brief` with `task` / `files`, `lore_which`, `lore_search`, `lore_risks`.
 
 If the command says no project is found, ask the user which project this repo belongs to
 (`lore projects`), then `lore repo add <name> --path .` inside the context repo or pass `--project`.
@@ -43,6 +47,18 @@ lore log --kind fix --title "Short imperative title" -m back/auth,front/login \
 
 kinds: fix, feature, refactor, decision, incident, note. Module ids are `<repo>/<name>`
 (see `lore module list`). For long text use `--body-file <file>` or `--stdin`.
+
+If the change fixes a risk, close it: `lore risk set <id> --status fixed`.
+
+When you verify a problem in the code that you are not fixing now, record it (check the code first —
+risks are facts, not suspicions):
+
+```
+lore risk add --title "Short description" --severity high -m back/auth \
+  --files repo-dir/src/auth.ts:42 --problem "..." --symptoms "..." --fix "..."
+```
+
+severity: critical, high, medium, low. `lore risk list [-m id] [--status open]` shows what is known.
 
 ## 3. Keep the module map true
 
@@ -78,6 +94,8 @@ Repos here may belong to a lore project — a shared knowledge base in a separat
   for the files you touch; `lore which <path>` names a file's module).
 - After every completed change run `lore log --kind <fix|feature|refactor|decision> --title "..." -m <ids>
   --request "<user request>" --reason "<why>" --changes "<what/where>" --agent codex`.
+- Briefs list the open risks of their modules: read them before editing (`lore risk show <id>`). Close
+  one you fixed with `lore risk set <id> --status fixed`; record a verified problem with `lore risk add`.
 - Update module docs with `lore module set <id> --summary ... --depends-on ...`; finish with `lore sync`.
 - If `lore` reports no project, ignore this section."#;
 

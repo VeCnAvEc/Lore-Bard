@@ -7,7 +7,8 @@ use axum::extract::Query;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use lorebard_core::model::{EntryPatch, ModulePatch, NewEntry};
+use lorebard_core::model::{EntryPatch, ModulePatch, NewEntry, RiskFilter, RiskStatus};
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 fn id_param(q: &std::collections::HashMap<String, String>) -> Result<String, AppError> {
@@ -57,6 +58,36 @@ pub async fn put_entry(s: Shared, Query(q): Params, Json(patch): Json<EntryPatch
     let id = id_param(&q)?;
     ws.entry(&id)?.ok_or_else(|| not_found("entry", &id))?;
     Ok(Json(serde_json::to_value(ws.update_entry(&id, patch).map_err(AppError::bad)?)?))
+}
+
+/// `GET /api/risks[?module=&severity=&status=]` — open first, then most severe.
+pub async fn get_risks(s: Shared, Query(q): Params) -> ApiResult {
+    let parsed = |key: &str| q.get(key).filter(|v| !v.is_empty());
+    let filter = RiskFilter {
+        module: parsed("module").cloned(),
+        severity: parsed("severity")
+            .map(|v| v.parse())
+            .transpose()
+            .map_err(|e: String| AppError::bad(anyhow::anyhow!(e)))?,
+        status: parsed("status")
+            .map(|v| v.parse())
+            .transpose()
+            .map_err(|e: String| AppError::bad(anyhow::anyhow!(e)))?,
+    };
+    Ok(Json(serde_json::to_value(ws(&s, &q)?.risks_filtered(&filter).map_err(AppError::bad)?)?))
+}
+
+#[derive(Deserialize)]
+pub struct RiskUpdate {
+    status: RiskStatus,
+}
+
+/// `PUT /api/risk?id=` — body: `{"status": "fixed"}`.
+pub async fn put_risk(s: Shared, Query(q): Params, Json(update): Json<RiskUpdate>) -> ApiResult {
+    let ws = ws(&s, &q)?;
+    let id = id_param(&q)?;
+    ws.risk(&id)?.ok_or_else(|| not_found("risk", &id))?;
+    Ok(Json(serde_json::to_value(ws.set_risk_status(&id, update.status)?)?))
 }
 
 pub async fn delete_entry(s: Shared, Query(q): Params) -> ApiResult {

@@ -285,6 +285,94 @@ fn mcp_stdio_server() {
 }
 
 #[test]
+fn risks_reach_agents() {
+    let env = Env::new();
+    env.project();
+    env.ok(&["-p", "demo", "scan"]);
+    assert!(env.ok(&["-p", "demo", "risk", "list"]).contains("No risks found"), "no risks/ dir is fine");
+
+    let add = |title: &str, severity: &str, module: &str| {
+        env.ok(&["-p", "demo", "risk", "add", "--title", title, "--severity", severity, "-m", module])
+    };
+    let args = [
+        "-p",
+        "demo",
+        "risk",
+        "add",
+        "--id",
+        "api-race",
+        "--title",
+        "Гонка в API",
+        "--severity",
+        "critical",
+        "-m",
+        "back/api",
+        "--files",
+        "demo-back/crates/api/src/lib.rs:12",
+        "--problem",
+        "Две записи",
+        "--symptoms",
+        "Теряется",
+        "--fix",
+        "Лочить",
+        "--found",
+        "2026-11-02",
+    ];
+    assert!(env.ok(&args).contains("recorded risks/api-race.md"));
+    add("Мелкое в API", "low", "back/api");
+    add("Не про этот модуль", "high", "back/core");
+    env.fails(&["-p", "demo", "risk", "add", "--title", "x", "--severity", "high", "-m", "back/ghost"]);
+    assert!(env
+        .fails(&["-p", "demo", "risk", "add", "--title", "x", "--severity", "huge", "-m", "back/api"])
+        .contains("unknown severity"));
+
+    let shown = env.ok(&["-p", "demo", "risk", "show", "api-race"]);
+    assert!(shown.contains("severity: critical") && shown.contains("## Как проявляется\n\nТеряется"), "{shown}");
+
+    let brief = env.ok(&["-p", "demo", "brief", "-m", "back/api", "--budget", "2000"]);
+    let (top, low) = (brief.find("Гонка в API").unwrap(), brief.find("Мелкое в API").unwrap());
+    assert!(top < low, "{brief}");
+    assert!(brief.contains("`demo-back/crates/api/src/lib.rs:12`"), "{brief}");
+    assert!(!brief.contains("Не про этот модуль"), "{brief}");
+
+    let list: Value =
+        serde_json::from_str(&env.ok(&["-p", "demo", "risk", "list", "-m", "back/api", "--json"])).unwrap();
+    let list = list.as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0]["id"], "api-race");
+    assert_eq!(list[0]["locations"][0]["line"], 12);
+    assert!(list[0]["locations"][0]["abs"].as_str().unwrap().ends_with("/demo-back/crates/api/src/lib.rs"));
+
+    assert!(env.ok(&["-p", "demo", "risk", "set", "api-race", "--status", "fixed"]).contains("now fixed"));
+    let open = env.ok(&["-p", "demo", "risk", "list", "--status", "open", "--severity", "low"]);
+    assert!(open.contains("Мелкое в API") && !open.contains("Гонка в API"), "{open}");
+    assert!(!env.ok(&["-p", "demo", "brief", "-m", "back/api", "--budget", "2000"]).contains("Гонка в API"));
+
+    let call = |id: u32, args: Value| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "lore_risks", "arguments": args}});
+    let resps = mcp(
+        &env,
+        &[
+            call(1, json!({"module": "back/api"})),
+            call(2, json!({"status": "all", "module": "back/api"})),
+            call(3, json!({"id": "api-race"})),
+            call(4, json!({"status": "nope"})),
+        ],
+    );
+    assert!(text(&resps[0]).contains("Мелкое") && !text(&resps[0]).contains("Гонка"), "{}", resps[0]);
+    assert!(text(&resps[1]).contains("Гонка"), "{}", resps[1]);
+    assert!(text(&resps[2]).contains("## Проблема"), "{}", resps[2]);
+    assert_eq!(resps[3]["result"]["isError"], true);
+
+    assert!(env.ok(&["-p", "demo", "doctor"]).contains("3 risks"));
+    let file = env.path("demo-context/risks/broken.md");
+    std::fs::write(file, "---\nid: broken\ntitle: t\nseverity: urgent\nstatus: open\nfound: 2026-11-02\n---\n")
+        .unwrap();
+    let out = env.run_in(env.tmp.path(), &["-p", "demo", "doctor"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("risks/broken.md"));
+}
+
+#[test]
 fn dead_code_report() {
     let env = Env::new();
     let w = |rel: &str, s: &str| {

@@ -253,6 +253,8 @@ pub async fn run(projects: Vec<ServedProject>, port: u16, open_browser: bool, sy
         .route("/api/brief", get(brief_md))
         .route("/api/stats", get(stats))
         .route("/api/dead", get(dead))
+        .route("/api/risks", get(api_write::get_risks))
+        .route("/api/risk", axum::routing::put(api_write::put_risk))
         .route("/api/sync", get(sync_status).post(sync_now))
         .layer(middleware::from_fn(write_guard))
         .fallback(static_files)

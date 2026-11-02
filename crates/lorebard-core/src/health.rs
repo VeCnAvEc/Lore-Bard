@@ -1,6 +1,6 @@
 //! `lore doctor`: consistency and freshness checks over the knowledge base.
 
-use crate::model::{Entry, Module};
+use crate::model::{Entry, Module, Risk};
 use crate::{stale, Workspace};
 use anyhow::Result;
 use serde::Serialize;
@@ -32,6 +32,7 @@ pub struct Report {
     pub project: String,
     pub modules: usize,
     pub entries: usize,
+    pub risks: usize,
     pub stale: usize,
     pub errors: usize,
     pub warnings: usize,
@@ -41,11 +42,13 @@ pub struct Report {
 /// (check, severity, heading) in display order.
 const CHECKS: &[(&str, Severity, &str)] = &[
     ("frontmatter", Severity::Error, "files with invalid frontmatter"),
-    ("unknown-module", Severity::Error, "entries referencing undocumented modules"),
+    ("unknown-module", Severity::Error, "entries and risks referencing undocumented modules"),
     ("missing-dependency", Severity::Error, "depends_on targets that do not exist"),
+    ("duplicate-risk", Severity::Error, "risks sharing an id"),
     ("duplicate-commit", Severity::Warning, "commits referenced by several entries"),
     ("no-description", Severity::Warning, "modules without a description"),
     ("no-modules", Severity::Warning, "entries without modules"),
+    ("risk-no-modules", Severity::Warning, "risks without modules (never shown in a brief)"),
     ("stale", Severity::Warning, "stale modules (code changed after the doc)"),
     ("repo-path", Severity::Warning, "repos not linked on this machine"),
 ];
@@ -91,8 +94,29 @@ pub fn run(ws: &Workspace) -> Result<Report> {
         }
     }
     entries.sort_by_key(|e| e.meta.date);
+    let mut risks: Vec<Risk> = Vec::new();
+    for p in ws.risk_files() {
+        match ws.load_risk(&p) {
+            Ok(r) => risks.push(r),
+            Err(e) => push("frontmatter", format!("{e:#}"), Some(rel(&p))),
+        }
+    }
 
     let known: BTreeSet<&str> = modules.iter().map(|m| m.meta.id.as_str()).collect();
+    let mut risk_ids: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for r in &risks {
+        risk_ids.entry(&r.meta.id).or_default().push(&r.file);
+        let unknown: Vec<&str> = r.meta.modules.iter().map(String::as_str).filter(|m| !known.contains(m)).collect();
+        if !unknown.is_empty() {
+            push("unknown-module", unknown.join(", "), Some(r.file.clone()));
+        }
+        if r.meta.modules.is_empty() {
+            push("risk-no-modules", r.meta.title.clone(), Some(r.file.clone()));
+        }
+    }
+    for (id, files) in risk_ids.iter().filter(|(_, files)| files.len() > 1) {
+        push("duplicate-risk", format!("{id}: {}", files.join(", ")), None);
+    }
     for e in &entries {
         let unknown: Vec<&str> = e.meta.modules.iter().map(String::as_str).filter(|m| !known.contains(m)).collect();
         if !unknown.is_empty() {
@@ -161,6 +185,7 @@ pub fn run(ws: &Workspace) -> Result<Report> {
         project: ws.name().to_string(),
         modules: modules.len(),
         entries: entries.len(),
+        risks: risks.len(),
         stale: stale.len(),
         errors,
         warnings: issues.len() - errors,
@@ -171,7 +196,10 @@ pub fn run(ws: &Workspace) -> Result<Report> {
 impl Report {
     /// Human-readable report grouped by check; at most `per_check` items per group.
     pub fn render(&self, per_check: usize) -> String {
-        let mut out = format!("lore doctor — {}: {} modules, {} entries\n\n", self.project, self.modules, self.entries);
+        let mut out = format!(
+            "lore doctor — {}: {} modules, {} entries, {} risks\n\n",
+            self.project, self.modules, self.entries, self.risks
+        );
         for (check, severity, heading) in CHECKS {
             let items: Vec<&Issue> = self.issues.iter().filter(|i| i.check == *check).collect();
             let label = match (items.is_empty(), severity) {
@@ -210,6 +238,36 @@ mod tests {
     use super::*;
     use crate::ingest::tests::{commit, fixture};
     use crate::model::{ModulePatch, NewEntry};
+
+    #[test]
+    fn reports_broken_risks() {
+        let (ws, _mono) = fixture("health-risks");
+        let risk = |id: &str, severity: &str, modules: &str| {
+            format!("---\nid: {id}\ntitle: t\nseverity: {severity}\nstatus: open\nmodules: {modules}\nfound: 2026-11-02\n---\n")
+        };
+        let dir = ws.root.join("risks");
+        std::fs::create_dir_all(&dir).unwrap();
+        // The format's README is not a risk, even though it quotes frontmatter.
+        std::fs::write(dir.join("README.md"), "# Риски\n\n```markdown\n---\nid: x\n---\n```\n").unwrap();
+        std::fs::write(dir.join("ok.md"), risk("ok", "high", "[back/billing]")).unwrap();
+        assert_eq!(run(&ws).unwrap().errors, 0, "{:#?}", run(&ws).unwrap().issues);
+
+        std::fs::write(dir.join("ghost.md"), risk("ghost", "high", "[back/ghost]")).unwrap();
+        std::fs::write(dir.join("bad-severity.md"), risk("bad", "urgent", "[back/billing]")).unwrap();
+        std::fs::write(dir.join("no-frontmatter.md"), "just text\n").unwrap();
+        std::fs::write(dir.join("copy.md"), risk("ok", "low", "[back/billing]")).unwrap();
+        std::fs::write(dir.join("orphan.md"), risk("orphan", "low", "[]")).unwrap();
+
+        let r = run(&ws).unwrap();
+        let count = |c: &str| r.issues.iter().filter(|i| i.check == c).count();
+        assert_eq!(count("frontmatter"), 2, "{:#?}", r.issues);
+        assert_eq!(count("unknown-module"), 1);
+        assert_eq!(count("duplicate-risk"), 1);
+        assert_eq!(count("risk-no-modules"), 1);
+        assert_eq!(r.errors, 4);
+        assert_eq!(r.risks, 4);
+        assert!(r.issues.iter().any(|i| i.file.as_deref() == Some("risks/ghost.md")));
+    }
 
     #[test]
     fn reports_problems() {

@@ -2,7 +2,7 @@
 //! trimmed to a token budget. Also maps file paths to the modules that own them.
 
 use crate::brief::{entry_line, strip_h1};
-use crate::model::{Entry, Module};
+use crate::model::{Entry, Module, Risk, RiskSeverity};
 use crate::search::{DocKind, Index};
 use crate::util::normalize_module_id;
 use crate::Workspace;
@@ -14,6 +14,8 @@ pub const DEFAULT_BUDGET: usize = 4000;
 const MAX_TASK_MODULES: usize = 4;
 const MAX_NEIGHBOURS: usize = 6;
 const MAX_ENTRIES: usize = 8;
+const MAX_RISKS: usize = 12;
+const RISK_SECTION: &str = "Open risks in these modules";
 /// Shared plumbing modules: pulled in as neighbours only when the query hits them directly.
 const BASE_MODULES: &[&str] = &["common", "config", "database", "lib", "queues", "app", "api-client", "ui"];
 
@@ -233,6 +235,14 @@ fn entry_full(e: &Entry) -> String {
     out + &format!("{}\n\n", body.trim_end())
 }
 
+fn risk_footer(hidden: usize) -> String {
+    let mut s = String::from("\n");
+    if hidden > 0 {
+        s += &format!("{hidden} more: `lore risk list --status open`. ");
+    }
+    s + "Details: `lore risk show <id>`; once fixed: `lore risk set <id> --status fixed`.\n"
+}
+
 pub fn render(ws: &Workspace, opts: &FocusOptions) -> Result<String> {
     let modules = ws.modules()?;
     let entries = ws.entries()?;
@@ -287,6 +297,7 @@ pub fn render(ws: &Workspace, opts: &FocusOptions) -> Result<String> {
                     }
                 }
                 DocKind::Entry => ranked_entries.push((hit.idx, hit.score)),
+                DocKind::Risk => {} // this index holds no risks
             }
         }
         for &(e, s) in ranked_entries.iter().take(30) {
@@ -377,6 +388,24 @@ pub fn render(ws: &Workspace, opts: &FocusOptions) -> Result<String> {
             "_Nothing matched — see the module list below or try other words._\n".into(),
         ));
     }
+    // Open risks of the focus: the first thing to read and the last thing to be trimmed.
+    let focus_ids: Vec<&str> = primary.iter().map(|&i| modules[i].meta.id.as_str()).collect();
+    let open: Vec<Risk> =
+        ws.risks()?.into_iter().filter(|r| r.is_open() && focus_ids.iter().any(|id| r.touches(id))).collect();
+    let risk_units = units.len()..units.len() + open.len().min(MAX_RISKS);
+    for (k, r) in open.iter().take(MAX_RISKS).enumerate() {
+        let prio = match r.meta.severity {
+            RiskSeverity::Critical | RiskSeverity::High => 1000,
+            RiskSeverity::Medium => 130,
+            RiskSeverity::Low => 120,
+        } - k as i32;
+        units.push(Unit { steps: vec![(prio, true)], ..Unit::essential(RISK_SECTION, r.line()) });
+    }
+    // Reserves room for the real note, which is only known after fitting; it is never longer.
+    let risk_note = units.len();
+    if !open.is_empty() {
+        units.push(Unit::essential(RISK_SECTION, risk_footer(999)));
+    }
     for (k, &i) in primary.iter().enumerate() {
         let m = &modules[i];
         units.push(Unit::trimmable("Focus modules", module_full(m, &modules), module_short(m), 100 - 6 * k as i32));
@@ -413,6 +442,10 @@ pub fn render(ws: &Workspace, opts: &FocusOptions) -> Result<String> {
     let budget = opts.budget.unwrap_or(DEFAULT_BUDGET);
     if budget > 0 {
         fit(&mut units, budget);
+    }
+    if !open.is_empty() {
+        let shown = units[risk_units].iter().filter(|u| !matches!(u.state, State::Dropped)).count();
+        units[risk_note].full = risk_footer(open.len() - shown);
     }
     let mut out = assemble(&units);
     let shortened = units.iter().filter(|u| matches!(u.state, State::Short)).count();
@@ -475,6 +508,79 @@ mod tests {
         // relative input is matched against module paths as written
         assert_eq!(owner(PathBuf::from("back/src/modules/billing/x.ts")).as_deref(), Some("back/billing"));
         assert_eq!(owner(PathBuf::from("elsewhere/x.ts")), None);
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// A module with a long doc and `n` open risks of the given severity, plus a fixed one.
+    fn risky_ws(name: &str, severities: &[&str]) -> (Workspace, std::path::PathBuf) {
+        let tmp = std::env::temp_dir().join(format!("lore-focus-risk-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let ws = Workspace::init(&tmp.join("ctx"), "t", "").unwrap();
+        ws.upsert_module(crate::model::ModulePatch {
+            id: "back/pay".into(),
+            body: Some("# pay\n\n".to_string() + &"Подробное описание модуля оплаты.\n".repeat(400)),
+            ..Default::default()
+        })
+        .unwrap();
+        std::fs::create_dir_all(ws.root.join("risks")).unwrap();
+        let write = |id: String, severity: &str, status: &str| {
+            let text = format!(
+                "---\nid: {id}\ntitle: Риск {id}\nseverity: {severity}\nstatus: {status}\nmodules:\n- back/pay\n\
+                 files:\n- back/src/pay.ts:7\nfound: 2026-11-02\n---\n\n## Проблема\n"
+            );
+            std::fs::write(ws.root.join("risks").join(format!("{id}.md")), text).unwrap();
+        };
+        for (i, s) in severities.iter().enumerate() {
+            write(format!("r{i}-{s}"), s, "open");
+        }
+        write("closed".into(), "critical", "fixed");
+        (ws, tmp)
+    }
+
+    fn focus(ws: &Workspace, budget: Option<usize>) -> String {
+        render(ws, &FocusOptions { modules: vec!["back/pay".into()], budget, ..Default::default() }).unwrap()
+    }
+
+    #[test]
+    fn open_risks_lead_the_brief_most_severe_first() {
+        let (ws, tmp) = risky_ws("order", &["low", "critical", "medium", "high"]);
+        let out = focus(&ws, Some(0));
+        let pos = |s: &str| out.find(s).unwrap_or_else(|| panic!("{s} missing:\n{out}"));
+        assert!(pos("r1-critical") < pos("r3-high"));
+        assert!(pos("r3-high") < pos("r2-medium"));
+        assert!(pos("r2-medium") < pos("r0-low"));
+        assert!(pos("r0-low") < pos("## Focus modules"));
+        assert!(!out.contains("`closed`"), "fixed risks stay out");
+        assert!(!out.contains(" more: `lore risk list"));
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn risks_survive_trimming_and_stay_inside_the_budget() {
+        let (ws, tmp) = risky_ws("budget", &["high", "low", "medium"]);
+        for budget in [4000, 1500, 400] {
+            let out = focus(&ws, Some(budget));
+            let body = out.rsplit_once("\n_~").unwrap().0;
+            assert!(estimate_tokens(body) <= budget, "{budget}: {} tokens", estimate_tokens(body));
+            assert!(out.contains("r0-high"), "{budget}:\n{out}");
+        }
+        // Room for one line (the head's size depends on the temp path) keeps the most severe and says so.
+        let bare = focus(&ws, Some(1));
+        assert!(bare.contains("3 more: `lore risk list --status open`"), "{bare}");
+        let room = estimate_tokens(bare.rsplit_once("\n_~").unwrap().0) + 25;
+        let out = focus(&ws, Some(room));
+        assert!(out.contains("r0-high"), "{out}");
+        assert!(!out.contains("r1-low") && !out.contains("r2-medium"), "{out}");
+        assert!(out.contains("2 more: `lore risk list --status open`"), "{out}");
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn long_risk_lists_are_capped() {
+        let (ws, tmp) = risky_ws("cap", &["high"; 15]);
+        let out = focus(&ws, Some(0));
+        assert_eq!(out.matches("- **high**").count(), MAX_RISKS);
+        assert!(out.contains("3 more: `lore risk list --status open`"), "{out}");
         std::fs::remove_dir_all(&tmp).ok();
     }
 

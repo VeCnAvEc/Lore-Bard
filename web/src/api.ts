@@ -60,6 +60,32 @@ export function deadByModule(r: DeadReport): Map<string, DeadCount> {
   return out
 }
 
+export type RiskSeverity = 'critical' | 'high' | 'medium' | 'low'
+export type RiskStatus = 'open' | 'fixed' | 'wontfix'
+export type RiskLocation = { spec: string; repo: string | null; path: string; line: number | null; abs: string | null }
+export type Risk = {
+  id: string
+  title: string
+  severity: RiskSeverity
+  status: RiskStatus
+  modules: string[]
+  files: string[]
+  found: string
+  body: string
+  file: string
+  locations: RiskLocation[]
+}
+
+/** Open risks per module id, most severe first (the server's order). */
+export function openRisksByModule(risks: Risk[]): Map<string, Risk[]> {
+  const out = new Map<string, Risk[]>()
+  for (const r of risks) {
+    if (r.status !== 'open') continue
+    for (const m of r.modules) out.set(m, [...(out.get(m) ?? []), r])
+  }
+  return out
+}
+
 /** Opens the file at a line in the local VS Code. */
 export const editorLink = (abs: string, line = 1) => `vscode://file/${abs}:${line}`
 
@@ -105,7 +131,7 @@ export type Entry = {
   file: string
 }
 
-export type Hit = { kind: 'module' | 'entry'; id: string; title: string; snippet: string; score: number }
+export type Hit = { kind: 'module' | 'entry' | 'risk'; id: string; title: string; snippet: string; score: number }
 
 export const ENTRY_KINDS = ['fix', 'feature', 'refactor', 'decision', 'incident', 'note']
 
@@ -173,6 +199,8 @@ export const api = {
   brief: (modules: string[]) => get<{ markdown: string }>(`/api/brief?module=${q(modules.join(','))}`),
   stats: () => get<Stats>('/api/stats'),
   dead: () => get<DeadReport>('/api/dead'),
+  risks: () => get<Risk[]>('/api/risks'),
+  setRiskStatus: (id: string, status: RiskStatus) => send<Risk>('PUT', `/api/risk?id=${q(id)}`, { status }),
   syncStatus: () => get<SyncStatus>('/api/sync'),
   syncNow: () => send<SyncStatus>('POST', '/api/sync'),
 }
