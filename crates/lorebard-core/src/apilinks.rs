@@ -190,7 +190,7 @@ pub fn analyze(ws: &Workspace) -> Result<ApiReport> {
             skipped: None,
         });
         let abs = root.to_string_lossy().replace('\\', "/");
-        repos.push((repo.name.clone(), Owners::new(&modules, &repo.name), abs, scanned));
+        repos.push((repo.name.clone(), Owners::new(&modules, &repo.name, &root), abs, scanned));
     }
 
     let side = |repo: &str| repos.iter().find(|r| r.0 == repo);

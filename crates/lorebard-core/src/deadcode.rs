@@ -135,7 +135,7 @@ pub fn analyze(ws: &Workspace) -> Result<DeadReport> {
             report.repos.push(skip("нет локального пути"));
             continue;
         };
-        let owners = Owners::new(&modules, &repo.name);
+        let owners = Owners::new(&modules, &repo.name, &root);
         let owner = |path: &str| owners.owner(path);
         let mut scan = analyze_repo(&root);
         let python = crate::deadpy::analyze_repo(&root);
@@ -219,12 +219,13 @@ fn python_note(repo: &str, dynamic: &[String]) -> String {
 pub(crate) struct Owners(Vec<(String, String)>);
 
 impl Owners {
-    pub(crate) fn new(modules: &[Module], repo: &str) -> Self {
+    pub(crate) fn new(modules: &[Module], repo: &str, root: &Path) -> Self {
         Self(
             modules
                 .iter()
                 .filter(|m| m.meta.repo.as_deref() == Some(repo) || m.meta.id.starts_with(&format!("{repo}/")))
-                .flat_map(|m| m.meta.paths.iter().map(|p| (p.trim_end_matches('/').to_string(), m.meta.id.clone())))
+                .flat_map(|m| m.meta.paths.iter().map(|p| (checkout_relative(root, p), m.meta.id.clone())))
+                .filter(|(p, _)| !p.is_empty())
                 .collect(),
         )
     }
@@ -236,6 +237,24 @@ impl Owners {
             .max_by_key(|(p, _)| p.len())
             .map(|(_, id)| id.clone())
     }
+}
+
+/// A module `paths` entry as a path relative to the checkout `root`. Monorepos often write them from
+/// a parent dir (`back/src/x` for the checkout `…/back`); that prefix is dropped unless the path
+/// exists as written.
+fn checkout_relative(root: &Path, path: &str) -> String {
+    let p = normalize(path.trim());
+    if root.join(&p).exists() {
+        return p;
+    }
+    let mut prefix = String::new();
+    for dir in root.ancestors().take(2).filter_map(|a| a.file_name()) {
+        prefix = format!("{}/{prefix}", dir.to_string_lossy());
+        if let Some(rest) = p.strip_prefix(&prefix).filter(|r| root.join(r).exists()) {
+            return rest.to_string();
+        }
+    }
+    p
 }
 
 #[derive(Debug, Default)]
@@ -828,6 +847,46 @@ const s = "import { fake } from './string'";
         assert!(find("./commented").is_none());
         let names: Vec<&str> = p.exports.iter().map(|(n, ..)| n.as_str()).collect();
         assert_eq!(names, vec!["one", "run", "default", "Shape", "Alias", "Color", "renamed"]);
+    }
+
+    #[test]
+    fn monorepo_style_module_paths_own_findings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let back = tmp.path().join("mono/back");
+        let w = |p: &str, s: &str| {
+            std::fs::create_dir_all(back.join(p).parent().unwrap()).unwrap();
+            std::fs::write(back.join(p), s).unwrap();
+        };
+        w("src/main.ts", "console.log(1);");
+        w("src/modules/billing/orphan.ts", "export const a = 1;");
+        w("src/modules/auth/orphan.ts", "export const b = 1;");
+        let mut ws = Workspace::init(&tmp.path().join("ctx"), "t", "").unwrap();
+        ws.add_repo(
+            crate::config::RepoSpec { name: "back".into(), url: None, stack: vec![], description: String::new() },
+            Some(&back),
+        )
+        .unwrap();
+        let module = |id: &str, path: &str| {
+            ws.upsert_module(crate::model::ModulePatch {
+                id: id.into(),
+                paths: Some(vec![path.into()]),
+                ..Default::default()
+            })
+            .unwrap();
+        };
+        // Written relative to the monorepo root, and relative to the checkout with `./` and `/`.
+        module("back/billing", "back/src/modules/billing");
+        module("back/auth", "./src/modules/auth/");
+        let report = analyze(&ws).unwrap();
+        let owners: Vec<(&str, Option<&str>)> =
+            report.files.iter().map(|f| (f.path.as_str(), f.module.as_deref())).collect();
+        assert_eq!(
+            owners,
+            vec![
+                ("src/modules/auth/orphan.ts", Some("back/auth")),
+                ("src/modules/billing/orphan.ts", Some("back/billing")),
+            ]
+        );
     }
 
     #[test]
