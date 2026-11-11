@@ -36,9 +36,9 @@ fn check_stop(project: Option<&str>) -> Result<Option<String>> {
     };
     let Some(root) = resolve(project, &cwd) else { return Ok(None) };
     let ws = Workspace::open(&root)?;
-    let Some(repo) = ws.repo_for_dir(&cwd) else { return Ok(None) };
+    let Some((repo, checkout)) = ws.checkout_for_dir(&cwd) else { return Ok(None) };
     let session_start = input["transcript_path"].as_str().and_then(|p| created(Path::new(p)));
-    Ok(ingest::unlogged(&ws, &repo, session_start)?.map(|u| reason(&u)))
+    Ok(ingest::unlogged_in(&ws, &repo, Some(&checkout), session_start)?.map(|u| reason(&u)))
 }
 
 fn resolve(project: Option<&str>, cwd: &Path) -> Option<PathBuf> {

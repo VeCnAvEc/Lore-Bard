@@ -34,6 +34,27 @@ fn registry_in_lore_home() {
     assert_eq!(reg.find_by_cwd(&other.root), Some(other.root.clone()));
     assert_eq!(reg.find_by_cwd(tmp.path()), None);
 
+    // a linked git worktree of a linked repo resolves to the same project
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@x"])
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&back, &["init", "-q"]);
+    fs::write(back.join("src").join("deep").join("a.ts"), "x").unwrap();
+    git(&back, &["add", "-A"]);
+    git(&back, &["commit", "-q", "-m", "init"]);
+    let wt = tmp.path().join("worktrees").join("feature");
+    git(&back, &["worktree", "add", "-q", "-b", "feature", wt.to_str().unwrap()]);
+    assert_eq!(reg.find_by_cwd(&wt), Some(ws.root.clone()));
+    assert_eq!(reg.find_by_cwd(&wt.join("src").join("deep")), Some(ws.root.clone()));
+    assert_eq!(reg.find_by_cwd(&tmp.path().join("worktrees")), None);
+
     // re-registering under a new name replaces the old entry for the same root
     Registry::register("shop2", &ws.root).unwrap();
     let reg = Registry::load().unwrap();

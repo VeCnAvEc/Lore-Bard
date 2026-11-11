@@ -272,7 +272,23 @@ pub struct Unlogged {
 /// What changed in `repo` after the latest entry touching its modules (and after `after`,
 /// e.g. the session start). `None` when everything is logged.
 pub fn unlogged(ws: &Workspace, repo: &str, after: Option<DateTime<Utc>>) -> Result<Option<Unlogged>> {
-    let loc = locate(ws, repo)?;
+    unlogged_in(ws, repo, None, after)
+}
+
+/// [`unlogged`], looking at another checkout of `repo` than the linked one — a git worktree
+/// (see [`Workspace::checkout_for_dir`]).
+pub fn unlogged_in(
+    ws: &Workspace,
+    repo: &str,
+    checkout: Option<&Path>,
+    after: Option<DateTime<Utc>>,
+) -> Result<Option<Unlogged>> {
+    let loc = match checkout {
+        Some(dir) if ws.repo(repo).is_some() => {
+            RepoLoc::new(dir).with_context(|| format!("{} is not a git checkout", dir.display()))?
+        }
+        _ => locate(ws, repo)?,
+    };
     let modules = ws.modules()?;
     let ids: HashSet<&str> =
         modules.iter().filter(|m| m.meta.repo.as_deref() == Some(repo)).map(|m| m.meta.id.as_str()).collect();
@@ -454,6 +470,42 @@ pub(crate) mod tests {
         let p = plan(&ws, "back", &Options::default()).unwrap();
         assert_eq!(p.groups.len(), 1);
         assert_eq!(p.groups[0].kind(), "refactor");
+    }
+
+    #[test]
+    fn linked_worktrees_belong_to_the_repo() {
+        let (ws, mono) = fixture("worktree");
+        let wt = mono.parent().unwrap().join("wt");
+        sh(&mono, &["worktree", "add", "-q", "-b", "feature", wt.to_str().unwrap()]);
+        let wt = dunce::canonicalize(&wt).unwrap();
+
+        let found = ws.checkout_for_dir(&wt.join("back/src/modules/billing")).expect("worktree of `back`");
+        assert_eq!(found, ("back".to_string(), wt.join("back")));
+        assert_eq!(ws.repo_for_dir(&wt), None, "the monorepo root is outside the linked `back/`");
+        let main = dunce::canonicalize(mono.join("back")).unwrap();
+        assert_eq!(ws.checkout_for_dir(&mono.join("back/src")), Some(("back".to_string(), main)));
+
+        // Files of the worktree map to the modules of the main checkout.
+        let modules = ws.modules().unwrap();
+        let map = crate::focus::PathMap::new(&ws, &modules);
+        let owner = |p: &str| map.owner(&wt.join(p)).map(|o| o.module.meta.id.clone());
+        assert_eq!(owner("back/src/modules/billing/a.ts").as_deref(), Some("back/billing"));
+        assert_eq!(owner("back/src/modules/billing/not-yet-written.ts").as_deref(), Some("back/billing"));
+        assert_eq!(owner("back/src/other.ts"), None);
+
+        // Work committed on the worktree's branch is seen there, not in the main checkout.
+        let now = Utc::now();
+        ws.add_entry(NewEntry {
+            title: "logged".into(),
+            modules: vec!["back/billing".into()],
+            date: Some(now - chrono::Duration::seconds(60)),
+            ..Default::default()
+        })
+        .unwrap();
+        commit(&wt, "back/src/modules/billing/b.ts", "feat: on a branch", "ann", &now.to_rfc3339());
+        assert!(unlogged(&ws, "back", None).unwrap().is_none());
+        let u = unlogged_in(&ws, "back", Some(&wt.join("back")), None).unwrap().expect("worktree commit");
+        assert_eq!(u.commits.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["feat: on a branch"]);
     }
 
     #[test]

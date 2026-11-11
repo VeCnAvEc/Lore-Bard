@@ -116,6 +116,44 @@ impl RepoLoc {
     }
 }
 
+/// A linked git worktree (`git worktree add`): a second checkout of a repository, living outside
+/// the directory the project links.
+#[derive(Debug, Clone)]
+pub struct Worktree {
+    /// Toplevel of the worktree.
+    pub top: PathBuf,
+    /// Toplevel of the repository's main checkout.
+    pub main_top: PathBuf,
+    /// The inspected dir relative to `top`.
+    pub prefix: PathBuf,
+}
+
+impl Worktree {
+    /// The worktree `dir` lies in; `None` for a main checkout, a bare repository or no repository.
+    pub fn of(dir: &Path) -> Option<Self> {
+        let out = git(dir, &["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]).ok()?;
+        let mut lines = out.lines().map(str::trim);
+        let (git_dir, common) = (PathBuf::from(lines.next()?), PathBuf::from(lines.next()?));
+        if git_dir == common || common.file_name()? != ".git" {
+            return None;
+        }
+        let top = git(dir, &["rev-parse", "--show-toplevel"]).ok()?;
+        let top = dunce::canonicalize(top.trim()).ok()?;
+        let prefix = dunce::canonicalize(dir).ok()?.strip_prefix(&top).ok()?.to_path_buf();
+        Some(Self { top, main_top: dunce::canonicalize(common.parent()?).ok()?, prefix })
+    }
+
+    /// Where the inspected dir is in the main checkout (it may not exist there).
+    pub fn dir_in_main(&self) -> PathBuf {
+        self.main_top.join(&self.prefix)
+    }
+
+    /// The worktree's copy of a path of the main checkout.
+    pub fn counterpart(&self, main_path: &Path) -> Option<PathBuf> {
+        Some(self.top.join(main_path.strip_prefix(&self.main_top).ok()?))
+    }
+}
+
 pub fn parse_log(out: &str) -> Result<Vec<Commit>> {
     let mut commits = Vec::new();
     for rec in out.split('\u{1e}').filter(|r| !r.trim().is_empty()) {

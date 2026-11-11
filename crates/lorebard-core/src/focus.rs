@@ -112,6 +112,16 @@ impl<'a> PathMap<'a> {
     /// The module owning `path` (longest matching prefix wins). Relative paths are matched
     /// against module paths as written.
     pub fn owner(&self, path: &Path) -> Option<Owner<'a>> {
+        self.owner_as_written(path).or_else(|| {
+            // A file in a linked git worktree belongs to the module of its twin in the main checkout.
+            let (dir, name) = (path.parent().filter(|_| path.is_absolute())?, path.file_name()?);
+            let wt = crate::gitlog::Worktree::of(if path.is_dir() { path } else { dir })?;
+            let twin = if path.is_dir() { wt.dir_in_main() } else { wt.dir_in_main().join(name) };
+            self.owner_as_written(&twin)
+        })
+    }
+
+    fn owner_as_written(&self, path: &Path) -> Option<Owner<'a>> {
         let p = norm(&path.to_string_lossy());
         let abs = path.is_absolute();
         self.prefixes

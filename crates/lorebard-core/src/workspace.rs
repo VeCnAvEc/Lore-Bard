@@ -207,14 +207,27 @@ impl Workspace {
 
     /// The linked repo whose local checkout contains `dir`.
     pub fn repo_for_dir(&self, dir: &Path) -> Option<String> {
+        self.checkout_for_dir(dir).map(|(name, _)| name)
+    }
+
+    /// The linked repo `dir` belongs to, and the checkout of it that `dir` is in: the linked path,
+    /// or its counterpart when `dir` is inside a linked git worktree of that repo.
+    pub fn checkout_for_dir(&self, dir: &Path) -> Option<(String, PathBuf)> {
         let dir = dunce::canonicalize(dir).ok()?;
-        self.manifest
+        let repos: Vec<(String, PathBuf)> = self
+            .manifest
             .repos
             .iter()
             .filter_map(|r| Some((r.name.clone(), dunce::canonicalize(self.repo_path(&r.name)?).ok()?)))
-            .filter(|(_, p)| dir.starts_with(p))
-            .max_by_key(|(_, p)| p.components().count())
-            .map(|(n, _)| n)
+            .collect();
+        let containing = |d: &Path| {
+            repos.iter().filter(|(_, p)| d.starts_with(p)).max_by_key(|(_, p)| p.components().count()).cloned()
+        };
+        containing(&dir).or_else(|| {
+            let wt = crate::gitlog::Worktree::of(&dir)?;
+            let (name, path) = containing(&wt.dir_in_main())?;
+            Some((name, wt.counterpart(&path)?))
+        })
     }
 
     // ---- modules --------------------------------------------------------

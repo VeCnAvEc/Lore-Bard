@@ -61,8 +61,18 @@ impl Registry {
     /// Finds the project whose context root or one of whose linked repos contains `cwd`.
     /// Falls back to the project whose linked repos live *inside* `cwd` (e.g. the root of a monorepo
     /// whose subfolders are linked), but only when exactly one project matches.
+    ///
+    /// Inside a linked git worktree of a linked repo, the project of that repo is found too.
     pub fn find_by_cwd(&self, cwd: &Path) -> Option<PathBuf> {
         let cwd = dunce::canonicalize(cwd).ok()?;
+        let (inside, around) = self.match_dir(&cwd);
+        inside
+            .or_else(|| self.match_dir(&crate::gitlog::Worktree::of(&cwd)?.dir_in_main()).0)
+            .or_else(|| (around.len() == 1).then(|| around[0].clone()))
+    }
+
+    /// (project whose root or linked repo contains `cwd`, projects with linked repos inside `cwd`).
+    fn match_dir(&self, cwd: &Path) -> (Option<PathBuf>, Vec<PathBuf>) {
         let mut best: Option<(usize, PathBuf)> = None;
         let mut containing: Vec<PathBuf> = Vec::new();
         for p in &self.projects {
@@ -75,11 +85,11 @@ impl Registry {
                 if cwd.starts_with(&c) && best.as_ref().is_none_or(|(d, _)| depth > *d) {
                     best = Some((depth, ws.root.clone()));
                 }
-                if c.starts_with(&cwd) && c != cwd && !containing.contains(&ws.root) {
+                if c.starts_with(cwd) && c != cwd && !containing.contains(&ws.root) {
                     containing.push(ws.root.clone());
                 }
             }
         }
-        best.map(|(_, root)| root).or_else(|| (containing.len() == 1).then(|| containing.remove(0)))
+        (best.map(|(_, root)| root), containing)
     }
 }
