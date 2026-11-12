@@ -212,6 +212,28 @@ export type Entry = {
 
 export type Hit = { kind: 'module' | 'entry' | 'risk'; id: string; title: string; snippet: string; score: number }
 
+export type EntryRef = { id: string; date: string; kind: string; title: string }
+export type DigestModule = { id: string; title: string; repo: string | null; first_time: boolean; kinds: Record<string, number>; entries: EntryRef[] }
+/** `date`: when the risk was found (opened) or when its status changed (closed); `approximate` — not committed yet. */
+export type DigestRisk = { id: string; title: string; severity: RiskSeverity; status: RiskStatus; modules: string[]; date: string; approximate: boolean }
+export type Digest = {
+  project: string
+  /** Monday (UTC) and Sunday of the week. */
+  week: string
+  end: string
+  /** Weeks that have entries, newest first. */
+  weeks: { week: string; entries: number }[]
+  total: number
+  kinds: Count[]
+  modules: DigestModule[]
+  without_modules: EntryRef[]
+  decisions: Entry[]
+  incidents: Entry[]
+  risks_opened: DigestRisk[]
+  risks_closed: DigestRisk[]
+  markdown: string
+}
+
 export const ENTRY_KINDS = ['fix', 'feature', 'refactor', 'decision', 'incident', 'note']
 
 export type ProjectSummary = { name: string; description?: string; root: string; modules?: number; entries?: number; error?: string }
@@ -277,6 +299,7 @@ export const api = {
   search: (query: string) => get<Hit[]>(`/api/search?q=${q(query)}`),
   brief: (modules: string[]) => get<{ markdown: string }>(`/api/brief?module=${q(modules.join(','))}`),
   stats: () => get<Stats>('/api/stats'),
+  digest: (week?: string) => get<Digest>(`/api/digest${week ? `?week=${q(week)}` : ''}`),
   dead: () => get<DeadReport>('/api/dead'),
   risks: () => get<Risk[]>('/api/risks'),
   setRiskStatus: (id: string, status: RiskStatus) => send<Risk>('PUT', `/api/risk?id=${q(id)}`, { status }),

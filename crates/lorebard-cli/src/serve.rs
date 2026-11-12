@@ -13,7 +13,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use lorebard_core::brief::{self, BriefOptions};
 use lorebard_core::registry::Registry;
-use lorebard_core::{apilinks, coverage, deadcode, graph, stats, usage, Workspace};
+use lorebard_core::{apilinks, coverage, deadcode, digest, graph, stats, usage, Workspace};
 use rust_embed::RustEmbed;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -252,6 +252,7 @@ pub async fn run(projects: Vec<ServedProject>, port: u16, open_browser: bool, sy
         .route("/api/search", get(search))
         .route("/api/brief", get(brief_md))
         .route("/api/stats", get(stats))
+        .route("/api/digest", get(week_digest))
         .route("/api/dead", get(dead))
         .route("/api/risks", get(api_write::get_risks))
         .route("/api/risk", axum::routing::put(api_write::put_risk))
@@ -328,5 +329,18 @@ async fn commit_coverage(State(s): Shared, Query(q): Params) -> ApiResult {
     let ws = ws(&s, &q)?;
     let days = q.get("days").and_then(|d| d.parse().ok());
     let report = tokio::task::spawn_blocking(move || coverage::commits(&ws, days, chrono::Utc::now())).await??;
+    Ok(Json(serde_json::to_value(report)?))
+}
+
+/// `GET /api/digest[?week=YYYY-MM-DD]` — one week of the log; any day of the week names it.
+async fn week_digest(State(s): Shared, Query(q): Params) -> ApiResult {
+    let ws = ws(&s, &q)?;
+    let day = q
+        .get("week")
+        .filter(|w| !w.is_empty())
+        .map(|w| chrono::NaiveDate::parse_from_str(w, "%Y-%m-%d"))
+        .transpose()
+        .map_err(|_| AppError::bad(anyhow::anyhow!("`week` must be a date like 2026-11-02")))?;
+    let report = tokio::task::spawn_blocking(move || digest::build(&ws, day)).await??;
     Ok(Json(serde_json::to_value(report)?))
 }

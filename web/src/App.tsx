@@ -7,16 +7,18 @@ import ProjectSwitcher from './ProjectSwitcher'
 import { ToastProvider } from './Toasts'
 import Stats from './Stats'
 import DeadCode from './DeadCode'
+import Digest from './Digest'
 import Endpoints, { useEndpoints } from './Endpoints'
 import Risks, { useRisks } from './Risks'
 import SyncIndicator from './SyncIndicator'
 import Bard from './Bard'
 import { THEME_LABEL, useTheme } from './theme'
 
-type Tab = 'graph' | 'timeline' | 'stats' | 'endpoints' | 'dead' | 'risks' | 'brief'
+type Tab = 'graph' | 'timeline' | 'digest' | 'stats' | 'endpoints' | 'dead' | 'risks' | 'brief'
 const TAB_LABELS: Record<Tab, string> = {
   graph: 'Граф',
   timeline: 'Лента',
+  digest: 'Дайджест',
   stats: 'Статистика',
   endpoints: 'Эндпоинты',
   dead: 'Мёртвый код',
@@ -197,6 +199,7 @@ export default function App() {
             />
           )}
           {tab === 'timeline' && <Timeline repos={project.repos} version={version} onOpen={open} />}
+          {tab === 'digest' && <Digest repos={project.repos} version={version} onOpen={open} onShowRisks={() => setTab('risks')} />}
           {tab === 'stats' && <Stats repos={project.repos} version={version} onOpen={open} />}
           {tab === 'endpoints' && (
             <Endpoints report={endpoints.report} loading={endpoints.loading} error={endpoints.error} repos={project.repos} onReload={endpoints.reload} onOpen={open} />

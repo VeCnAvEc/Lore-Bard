@@ -9,6 +9,7 @@ pub mod coverage;
 pub mod deadcode;
 pub mod deadnpm;
 pub mod deadpy;
+pub mod digest;
 pub mod focus;
 pub mod frontmatter;
 pub mod gitlog;
