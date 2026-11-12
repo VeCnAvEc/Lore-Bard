@@ -75,6 +75,17 @@ export type Usage = {
   threads: UsageCohort
   overhead: { lore_calls: number; result_tokens_est: number; tokens_per_session_est: number; share_of_new_input_pct: number | null }
   caveats: string[]
+  discipline: Discipline
+}
+export type DisciplineWeek = { week: string; sessions: number; with_lore: number; edited: number; briefed_first: number }
+/** `briefed_first` is out of `edited`: sessions that never edited a file can't brief "before the first edit". */
+export type Discipline = { sessions: number; with_lore: number; edited: number; briefed_first: number; weeks: DisciplineWeek[]; caveats: string[] }
+export type CommitCoverage = {
+  since: string | null
+  total: number
+  logged: number
+  repos: { name: string; total: number; logged: number; skipped: string | null }[]
+  weeks: { week: string; total: number; logged: number }[]
 }
 export type DeadCount = { files: number; exports: number; endpoints: number }
 
@@ -129,6 +140,34 @@ export type ApiLink = {
 }
 export type ApiReport = { links: ApiLink[] }
 
+/** `optional: null` — the code doesn't show whether the field may be left out. */
+export type ParamField = { name: string; ty: string | null; optional: boolean | null }
+/** `none`: the handler declares nothing; `unknown` / `partial`: the shape could not be read, see `note`. */
+export type ParamSet = { status: 'none' | 'known' | 'partial' | 'unknown'; dto: string | null; fields: ParamField[]; note: string | null }
+export type EndpointParams = { path: ParamField[]; query: ParamSet; body: ParamSet; headers: ParamField[]; upload: boolean; raw_request: boolean }
+export type EndpointCaller = { repo: string; module: string | null; call: string; file: string; abs: string; line: number }
+export type Endpoint = {
+  repo: string
+  module: string | null
+  method: string
+  path: string
+  handler: string
+  file: string
+  abs: string
+  line: number
+  external: string | null
+  params: EndpointParams
+  callers: EndpointCaller[]
+}
+export type EndpointsReport = {
+  repos: { name: string; routes: number; calls: number; skipped: string | null }[]
+  endpoints: Endpoint[]
+  callers_note: string | null
+}
+
+/** The graph layout kept in the context repo: direction (`LR`, `TB`) → module id → `[x, y]`. */
+export type SharedLayout = { version: number; layouts: Record<string, Record<string, [number, number]>> }
+
 /** Opens the file at a line in the local VS Code. */
 export const editorLink = (abs: string, line = 1) => `vscode://file/${abs}:${line}`
 
@@ -175,6 +214,28 @@ export type Entry = {
 }
 
 export type Hit = { kind: 'module' | 'entry' | 'risk'; id: string; title: string; snippet: string; score: number }
+
+export type EntryRef = { id: string; date: string; kind: string; title: string }
+export type DigestModule = { id: string; title: string; repo: string | null; first_time: boolean; kinds: Record<string, number>; entries: EntryRef[] }
+/** `date`: when the risk was found (opened) or when its status changed (closed); `approximate` — not committed yet. */
+export type DigestRisk = { id: string; title: string; severity: RiskSeverity; status: RiskStatus; modules: string[]; date: string; approximate: boolean }
+export type Digest = {
+  project: string
+  /** Monday (UTC) and Sunday of the week. */
+  week: string
+  end: string
+  /** Weeks that have entries, newest first. */
+  weeks: { week: string; entries: number }[]
+  total: number
+  kinds: Count[]
+  modules: DigestModule[]
+  without_modules: EntryRef[]
+  decisions: Entry[]
+  incidents: Entry[]
+  risks_opened: DigestRisk[]
+  risks_closed: DigestRisk[]
+  markdown: string
+}
 
 export const ENTRY_KINDS = ['fix', 'feature', 'refactor', 'decision', 'incident', 'note']
 
@@ -241,11 +302,16 @@ export const api = {
   search: (query: string) => get<Hit[]>(`/api/search?q=${q(query)}`),
   brief: (modules: string[]) => get<{ markdown: string }>(`/api/brief?module=${q(modules.join(','))}`),
   stats: () => get<Stats>('/api/stats'),
+  digest: (week?: string) => get<Digest>(`/api/digest${week ? `?week=${q(week)}` : ''}`),
   dead: () => get<DeadReport>('/api/dead'),
   risks: () => get<Risk[]>('/api/risks'),
   setRiskStatus: (id: string, status: RiskStatus) => send<Risk>('PUT', `/api/risk?id=${q(id)}`, { status }),
   usage: () => get<Usage>('/api/usage'),
+  coverage: () => get<CommitCoverage>('/api/coverage'),
   apiLinks: () => get<ApiReport>('/api/apilinks'),
+  endpoints: () => get<EndpointsReport>('/api/endpoints'),
+  layout: () => get<SharedLayout>('/api/layout'),
+  saveLayout: (dir: string, positions: Record<string, { x: number; y: number }>) => send<SharedLayout>('PUT', `/api/layout?dir=${q(dir)}`, { positions }),
   syncStatus: () => get<SyncStatus>('/api/sync'),
   syncNow: () => send<SyncStatus>('POST', '/api/sync'),
 }

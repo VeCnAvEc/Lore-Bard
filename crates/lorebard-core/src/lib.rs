@@ -2,11 +2,14 @@
 //! of a multi-repo application for AI agents.
 
 pub mod apilinks;
+pub mod apiparams;
 pub mod brief;
 pub mod config;
+pub mod coverage;
 pub mod deadcode;
 pub mod deadnpm;
 pub mod deadpy;
+pub mod digest;
 pub mod focus;
 pub mod frontmatter;
 pub mod gitlog;
@@ -15,6 +18,7 @@ pub mod health;
 pub mod impact;
 pub mod imports;
 pub mod ingest;
+pub mod layout;
 pub mod model;
 pub mod push;
 pub mod refresh;

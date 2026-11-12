@@ -147,7 +147,7 @@ fn tools() -> Value {
             "description": "HTTP dependencies between repos, which imports can't show: client call → backend route with file:line, routes no client calls, client calls that hit no route. Use it before changing an endpoint or a client call.",
             "inputSchema": {"type": "object", "properties": {
                 "module": {"type": "string", "description": "Only this module id (and its submodules)"},
-                "view": {"type": "string", "enum": ["all", "unused", "unmatched"]}
+                "view": {"type": "string", "enum": ["all", "unused", "unmatched", "endpoints"], "description": "`endpoints`: every route with its path, query and body parameters"}
             }}
         }
     ])
@@ -299,7 +299,11 @@ fn call_tool(name: &str, args: &Value, project: Option<&str>) -> Result<String> 
         ),
         "lore_api" => {
             let view = str_arg(args, "view").unwrap_or("all");
-            let view = crate::apicmd::View { unused: view == "unused", unmatched: view == "unmatched" };
+            let view = crate::apicmd::View {
+                unused: view == "unused",
+                unmatched: view == "unmatched",
+                endpoints: view == "endpoints",
+            };
             crate::apicmd::report(&ws, view, str_arg(args, "module"))
         }
         _ => anyhow::bail!("unknown tool `{name}`"),
