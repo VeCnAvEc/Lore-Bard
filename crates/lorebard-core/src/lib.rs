@@ -18,6 +18,7 @@ pub mod health;
 pub mod impact;
 pub mod imports;
 pub mod ingest;
+pub mod layout;
 pub mod model;
 pub mod refresh;
 pub mod registry;

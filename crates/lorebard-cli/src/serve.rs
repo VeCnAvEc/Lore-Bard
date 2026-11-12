@@ -254,6 +254,7 @@ pub async fn run(projects: Vec<ServedProject>, port: u16, open_browser: bool, sy
         .route("/api/stats", get(stats))
         .route("/api/digest", get(week_digest))
         .route("/api/dead", get(dead))
+        .route("/api/layout", get(api_write::get_layout).put(api_write::put_layout))
         .route("/api/risks", get(api_write::get_risks))
         .route("/api/risk", axum::routing::put(api_write::put_risk))
         .route("/api/usage", get(usage_report))

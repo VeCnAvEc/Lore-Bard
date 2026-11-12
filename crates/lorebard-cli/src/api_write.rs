@@ -7,9 +7,11 @@ use axum::extract::Query;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use lorebard_core::layout::{self, Point};
 use lorebard_core::model::{EntryPatch, ModulePatch, NewEntry, RiskFilter, RiskStatus};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 fn id_param(q: &std::collections::HashMap<String, String>) -> Result<String, AppError> {
     q.get("id")
@@ -96,4 +98,22 @@ pub async fn delete_entry(s: Shared, Query(q): Params) -> ApiResult {
     ws.entry(&id)?.ok_or_else(|| not_found("entry", &id))?;
     let entry = ws.delete_entry(&id)?;
     Ok(Json(json!({ "deleted": entry.meta.id, "file": entry.file })))
+}
+
+/// `GET /api/layout` — the graph layout shared through the context repo (empty when there is none).
+pub async fn get_layout(s: Shared, Query(q): Params) -> ApiResult {
+    Ok(Json(serde_json::to_value(layout::load(&ws(&s, &q)?).map_err(AppError::bad)?)?))
+}
+
+#[derive(Deserialize)]
+pub struct LayoutUpdate {
+    positions: BTreeMap<String, Point>,
+}
+
+/// `PUT /api/layout?dir=LR` — body: `{"positions": {"back/fee": {"x": 0, "y": 0}}}`; replaces the
+/// positions of that direction in `graph-layout.json`.
+pub async fn put_layout(s: Shared, Query(q): Params, Json(update): Json<LayoutUpdate>) -> ApiResult {
+    let ws = ws(&s, &q)?;
+    let dir = q.get("dir").map(String::as_str).unwrap_or_default();
+    Ok(Json(serde_json::to_value(layout::save(&ws, dir, &update.positions).map_err(AppError::bad)?)?))
 }

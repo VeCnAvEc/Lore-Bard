@@ -165,6 +165,9 @@ export type EndpointsReport = {
   callers_note: string | null
 }
 
+/** The graph layout kept in the context repo: direction (`LR`, `TB`) → module id → `[x, y]`. */
+export type SharedLayout = { version: number; layouts: Record<string, Record<string, [number, number]>> }
+
 /** Opens the file at a line in the local VS Code. */
 export const editorLink = (abs: string, line = 1) => `vscode://file/${abs}:${line}`
 
@@ -307,6 +310,8 @@ export const api = {
   coverage: () => get<CommitCoverage>('/api/coverage'),
   apiLinks: () => get<ApiReport>('/api/apilinks'),
   endpoints: () => get<EndpointsReport>('/api/endpoints'),
+  layout: () => get<SharedLayout>('/api/layout'),
+  saveLayout: (dir: string, positions: Record<string, { x: number; y: number }>) => send<SharedLayout>('PUT', `/api/layout?dir=${q(dir)}`, { positions }),
   syncStatus: () => get<SyncStatus>('/api/sync'),
   syncNow: () => send<SyncStatus>('POST', '/api/sync'),
 }

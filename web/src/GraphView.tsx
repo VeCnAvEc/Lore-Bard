@@ -19,10 +19,11 @@ import {
 } from '@xyflow/react'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import Bard from './Bard'
-import { api, deadByModule, editorLink, openRisksByModule, repoColor, type ApiLink, type ApiReport, type DeadCount, type DeadReport, type Graph, type GraphEdge, type GraphNode, type Repo, type Risk, type RiskSeverity } from './api'
+import { api, deadByModule, editorLink, openRisksByModule, repoColor, type ApiLink, type ApiReport, type DeadCount, type DeadReport, type Graph, type GraphEdge, type GraphNode, type Repo, type Risk, type RiskSeverity, type SharedLayout } from './api'
 import { entriesWord } from './insights'
 import { locationHref, SEVERITY_LABEL } from './Risks'
 import TimelineSlider, { type Range } from './TimelineSlider'
+import { errorText, useToast } from './Toasts'
 
 const NODE_W = 196
 const NODE_H = 60
@@ -69,6 +70,14 @@ type XY = { x: number; y: number }
 /** Module positions by id: one step of the drag history. */
 type Layout = Record<string, XY>
 const HISTORY_LIMIT = 50
+/** Where the positions on the canvas come from: this browser, the context repo, or dagre. */
+type LayoutSource = 'own' | 'shared' | 'auto'
+const SOURCE_LABEL: Record<LayoutSource, string> = { own: 'своя', shared: 'общая', auto: 'авто' }
+type SharedLayouts = SharedLayout['layouts']
+/** A shared layout that knows fewer than this share of the visible modules is too old to use. */
+const SHARED_MIN_COVER = 0.5
+const STRAY_COLUMNS = 6
+const STRAY_GAP = 30
 
 type ModuleData = {
   stale: number
@@ -227,6 +236,43 @@ function repoLayout(nodes: GraphNode[], links: GraphEdge[], dir: Dir): Record<st
   return out
 }
 
+/**
+ * Positions from the layout kept in the context repo. Modules added after it was saved line up in
+ * rows under it, so nothing lands on top of a placed module; `null` when it knows too few of them.
+ */
+function fromShared(saved: Record<string, [number, number]>, visible: GraphNode[]): Layout | null {
+  const known = visible.filter((n) => saved[n.id])
+  if (known.length === 0 || known.length < visible.length * SHARED_MIN_COVER) return null
+  const out: Layout = {}
+  for (const n of known) out[n.id] = { x: saved[n.id][0], y: saved[n.id][1] }
+  const left = Math.min(...known.map((n) => out[n.id].x))
+  const below = Math.max(...known.map((n) => out[n.id].y)) + NODE_H + REPO_GAP
+  visible
+    .filter((n) => !saved[n.id])
+    .forEach((n, i) => {
+      out[n.id] = { x: left + (i % STRAY_COLUMNS) * (NODE_W + STRAY_GAP), y: below + Math.floor(i / STRAY_COLUMNS) * (NODE_H + STRAY_GAP) }
+    })
+  return out
+}
+
+/** The layout of the context repo, read once per project before the graph is first laid out. */
+function useSharedLayout(storageKey: string) {
+  const [state, setState] = useState<{ key: string; layouts: SharedLayouts } | null>(null)
+  useEffect(() => {
+    let live = true
+    api
+      .layout()
+      .then((l) => live && setState({ key: storageKey, layouts: l.layouts ?? {} }))
+      // Without it the graph still works: own positions or the automatic layout.
+      .catch(() => live && setState({ key: storageKey, layouts: {} }))
+    return () => {
+      live = false
+    }
+  }, [storageKey])
+  const set = useCallback((layouts: SharedLayouts) => setState({ key: storageKey, layouts }), [storageKey])
+  return { layouts: state?.key === storageKey ? state.layouts : null, set }
+}
+
 function moduleData(n: GraphNode, repos: Repo[], dir: Dir, now: number, base: boolean): ModuleData {
   return {
     id: n.id,
@@ -336,6 +382,7 @@ type Props = {
 }
 
 export default function GraphView(props: Props) {
+  const shared = useSharedLayout(props.storageKey)
   if (props.graph.nodes.length === 0) {
     return (
       <div className="empty">
@@ -346,9 +393,11 @@ export default function GraphView(props: Props) {
       </div>
     )
   }
+  // Laying out before the shared layout is known would show the automatic one first and then jump.
+  if (!shared.layouts) return <div className="flow-wrap" />
   return (
     <ReactFlowProvider>
-      <ApiLayer {...props} />
+      <ApiLayer {...props} shared={shared.layouts} onSharedSaved={shared.set} />
     </ReactFlowProvider>
   )
 }
@@ -373,7 +422,7 @@ function withApiEdges(graph: Graph, report: ApiReport): Graph {
  * on hover; edges it adds go through the same cached edge objects as any other. Links already
  * written with `lore api --write` are ordinary `depends_on` edges and are drawn without it.
  */
-function ApiLayer(props: Props) {
+function ApiLayer(props: Props & SharedProps) {
   const { graph, storageKey } = props
   const key = `${storageKey}:api`
   const [on, setOn] = useState<boolean>(() => load(key, false))
@@ -403,10 +452,13 @@ function ApiLayer(props: Props) {
   return <Flow {...props} graph={shown} apiLinks={on ? (report?.links ?? null) : null} apiLoading={on && loading} onToggleApi={toggle} apiOn={on} />
 }
 
-type FlowProps = Props & { apiLinks: ApiLink[] | null; apiLoading: boolean; apiOn: boolean; onToggleApi: () => void }
+/** The layout stored in the context repo, by direction, and what to do once this browser saved one. */
+type SharedProps = { shared: SharedLayouts; onSharedSaved: (layouts: SharedLayouts) => void }
+type FlowProps = Props & SharedProps & { apiLinks: ApiLink[] | null; apiLoading: boolean; apiOn: boolean; onToggleApi: () => void }
 
-function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, deadLoading, onToggleDead, onShowDead, risks, onShowRisks, apiLinks, apiLoading, apiOn, onToggleApi }: FlowProps) {
+function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, deadLoading, onToggleDead, onShowDead, risks, onShowRisks, apiLinks, apiLoading, apiOn, onToggleApi, shared, onSharedSaved }: FlowProps) {
   const rf = useReactFlow()
+  const toast = useToast()
   const wrapRef = usePinchZoom(rf)
   const [dir, setDir] = useState<Dir>(() => load(`${storageKey}:dir`, 'LR'))
   const [hideBase, setHideBase] = useState<boolean>(() => load(`${storageKey}:hideBase`, true))
@@ -499,12 +551,35 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
 
   const fit = useCallback(() => rf.fitView({ padding: 0.15, duration: 500 }), [rf])
 
+  // Read through a ref: saving the layout to the repo must not rebuild the canvas it was saved from.
+  const sharedRef = useRef(shared)
+  sharedRef.current = shared
+  const hasShared = Object.keys(shared[dir] ?? {}).length > 0
+  const [source, setSource] = useState<LayoutSource>('auto')
+
+  /**
+   * `own`: this browser's positions, else the shared layout, else automatic. `shared` skips the
+   * browser's own, `auto` skips both.
+   */
   const rebuild = useCallback(
-    (useSaved: boolean) => {
+    (from: LayoutSource) => {
       const auto = focusMode ? dagreLayout(visible, layoutLinks, dir) : repoLayout(visible, layoutLinks, dir)
-      // Positions are saved for all modules at once, so a module without one means the set changed.
-      const stored: Record<string, XY> = useSaved && !focusMode ? load(posKey, {}) : {}
-      const saved = visible.every((n) => stored[n.id]) ? stored : {}
+      const askedAuto = from === 'auto'
+      let saved: Layout = {}
+      if (!focusMode) {
+        // Positions are saved for all modules at once, so a module without one means the set changed.
+        const stored: Layout = from === 'own' ? load(posKey, {}) : {}
+        const repo = from === 'auto' ? undefined : sharedRef.current[dir]
+        const placed = repo ? fromShared(repo, visible) : null
+        if (visible.length > 0 && visible.every((n) => stored[n.id])) saved = stored
+        else if (placed) saved = placed
+        else from = 'auto'
+        if (saved !== stored && from !== 'auto') from = 'shared'
+        setSource(from)
+        // With a shared layout around, "automatic" has to be kept as this browser's own choice,
+        // or the next visit would bring the shared one back.
+        if (askedAuto && Object.keys(sharedRef.current[dir] ?? {}).length > 0) save(posKey, Object.fromEntries(visible.map((n) => [n.id, auto[n.id]])))
+      }
       const now = Date.now()
       const modules: Node[] = visible.map((n) => ({
         id: n.id,
@@ -539,7 +614,7 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
   useEffect(() => {
     history.current = { undo: [], redo: [] }
     syncSteps()
-    rebuild(true)
+    rebuild('own')
   }, [rebuild])
 
   // Data-only refresh (entry counts, titles): patch in place, keep positions.
@@ -591,10 +666,12 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
       const from = dragFrom.current
       dragFrom.current = null
       // A click without movement is not a step worth undoing.
-      if (from && (from.at.x !== n.position.x || from.at.y !== n.position.y)) remember(from.layout)
+      const moved = from && (from.at.x !== n.position.x || from.at.y !== n.position.y)
+      if (moved) remember(from.layout)
       persist()
+      if (moved && !focusMode) setSource('own')
     },
-    [persist, remember],
+    [persist, remember, focusMode],
   )
 
   const travel = useCallback(
@@ -606,7 +683,10 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
       to.push(snapshot())
       syncSteps()
       setNodes((nds) => withGroups(nds.map((n) => (n.type === 'module' && target[n.id] ? { ...n, position: target[n.id] } : n)), repos, !focusMode))
-      if (!focusMode) save(posKey, target)
+      if (!focusMode) {
+        save(posKey, target)
+        setSource('own')
+      }
     },
     [repos, focusMode, posKey],
   )
@@ -755,10 +835,28 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
     setHideBase(!hideBase)
     save(`${storageKey}:hideBase`, !hideBase)
   }
-  const resetLayout = () => {
+  /** Drops this browser's positions and goes back to the shared layout or to the automatic one. */
+  const resetLayout = (to: 'shared' | 'auto') => {
     remember(snapshot())
     save(posKey, {})
-    rebuild(false)
+    rebuild(to)
+  }
+
+  const [savingShared, setSavingShared] = useState(false)
+  const saveShared = async () => {
+    const positions: Layout = snapshot()
+    // Modules of a repo hidden right now keep the place they had in the shared layout.
+    const known = new Set(graph.nodes.map((n) => n.id))
+    for (const [id, [x, y]] of Object.entries(sharedRef.current[dir] ?? {})) if (!positions[id] && known.has(id)) positions[id] = { x, y }
+    setSavingShared(true)
+    try {
+      onSharedSaved((await api.saveLayout(dir, positions)).layouts)
+      toast('Раскладка записана в graph-layout.json контекст-репозитория. Отправьте её в git через lore sync.')
+    } catch (e) {
+      toast(errorText(e), 'error')
+    } finally {
+      setSavingShared(false)
+    }
   }
 
   const focusNode = focus ? graph.nodes.find((n) => n.id === focus) : undefined
@@ -844,9 +942,27 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
         <button onClick={toggleDir} title="Направление раскладки">
           {dir === 'LR' ? '→ Слева направо' : '↓ Сверху вниз'}
         </button>
+        {!focusMode && hasShared && (
+          <button
+            className={source === 'shared' ? 'on' : ''}
+            onClick={() => resetLayout('shared')}
+            title="Сбросить свои перетаскивания и вернуться к раскладке из контекст-репозитория (graph-layout.json)"
+          >
+            ↺ Общая раскладка
+          </button>
+        )}
         {!focusMode && (
-          <button onClick={resetLayout} title="Сбросить перетащенные позиции">
+          <button className={hasShared && source === 'auto' ? 'on' : ''} onClick={() => resetLayout('auto')} title="Сбросить перетащенные позиции и разложить автоматически">
             ↺ Авто-раскладка
+          </button>
+        )}
+        {!focusMode && (
+          <button
+            onClick={saveShared}
+            disabled={savingShared}
+            title={`Записать текущие позиции модулей (направление ${dir === 'LR' ? 'слева направо' : 'сверху вниз'}) в graph-layout.json контекст-репозитория. Их увидит каждый, у кого в браузере нет своих позиций. Сейчас показана раскладка: ${SOURCE_LABEL[source]}.`}
+          >
+            {savingShared ? '⇪ Сохраняю…' : '⇪ Сохранить раскладку в репозиторий'}
           </button>
         )}
         <button onClick={() => travel(true)} disabled={!steps.undo} title="Отменить перемещение (Ctrl+Z)" aria-label="Отменить перемещение">
@@ -878,6 +994,7 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
             <div className="muted">Два пальца — двигать · щипок / Ctrl+колесо — зум</div>
             <div className="muted">Двойной клик / N — только связи · F — всё · Esc — снять выбор</div>
             <div className="muted">При сильном отдалении наведение не подсвечивает — кликните по модулю или приблизьте</div>
+            <div className="muted">Раскладка: {SOURCE_LABEL[source]} — свои перетаскивания живут в браузере, общая лежит в репозитории</div>
           </div>
         )}
         <button className="legend-toggle" onClick={toggleLegend}>
