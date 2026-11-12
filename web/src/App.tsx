@@ -458,17 +458,37 @@ function ModulePanel(props: {
   const color = repoColor(repos, id.split('/')[0])
 
   const copyBrief = async () => copy((await api.brief([id])).markdown)
+  const size = usePanelSize()
 
   return (
-    <aside className="panel" style={{ '--c': color } as CSSProperties}>
+    <>
+    {!size.full && (
+      <div
+        className="panel-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        title="Потяните, чтобы изменить ширину. Двойной клик — ширина по умолчанию"
+        onPointerDown={size.startDrag}
+        onDoubleClick={size.reset}
+      />
+    )}
+    <aside
+      className={`panel ${size.full ? 'full' : ''}`}
+      style={{ '--c': color, ...(size.width && !size.full ? { width: size.width } : {}) } as CSSProperties}
+    >
       <div className="panel-head">
         <div>
           <div className="panel-id">{id}</div>
           <h2>{data?.module.title ?? id.split('/').pop()}</h2>
         </div>
-        <button className="icon-btn" onClick={onClose} title="Закрыть">
-          ✕
-        </button>
+        <div className="panel-actions">
+          <button className="icon-btn" onClick={size.toggleFull} title={size.full ? 'Свернуть в боковую панель (Esc)' : 'Развернуть на весь экран'}>
+            {size.full ? '⤡' : '⤢'}
+          </button>
+          <button className="icon-btn" onClick={onClose} title="Закрыть">
+            ✕
+          </button>
+        </div>
       </div>
 
       {missing && (
@@ -543,5 +563,87 @@ function ModulePanel(props: {
         </div>
       )}
     </aside>
+    </>
   )
+}
+
+const PANEL_WIDTH_KEY = 'lore:panel:width'
+const PANEL_FULL_KEY = 'lore:panel:full'
+const PANEL_MIN = 320
+/** Room always left for the page behind the panel; wider than that is what full screen is for. */
+const PANEL_REST = 280
+
+function stored(storage: () => Storage, key: string): string | null {
+  try {
+    return storage().getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function store(storage: () => Storage, key: string, value: string | null) {
+  try {
+    if (value === null) storage().removeItem(key)
+    else storage().setItem(key, value)
+  } catch {
+    /* storage is optional */
+  }
+}
+
+/**
+ * Width and full-screen state of the module panel. The panel remounts for every
+ * module, so both live in browser storage: the width for good, full screen for the tab.
+ */
+function usePanelSize() {
+  const [width, setWidth] = useState<number | null>(() => Number(stored(() => localStorage, PANEL_WIDTH_KEY)) || null)
+  const [full, setFull] = useState(() => stored(() => sessionStorage, PANEL_FULL_KEY) === '1')
+
+  const toggleFull = useCallback(
+    () =>
+      setFull((v) => {
+        store(() => sessionStorage, PANEL_FULL_KEY, v ? null : '1')
+        return !v
+      }),
+    [],
+  )
+
+  // Esc leaves full screen before anything else reacts to it (the graph clears the selection on Esc).
+  useEffect(() => {
+    if (!full) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.stopImmediatePropagation()
+      toggleFull()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [full, toggleFull])
+
+  const startDrag = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault()
+    const handle = e.currentTarget
+    const right = handle.parentElement!.getBoundingClientRect().right
+    let last: number | null = null
+    const move = (ev: PointerEvent) => {
+      last = Math.round(Math.max(PANEL_MIN, Math.min(right - ev.clientX, window.innerWidth - PANEL_REST)))
+      setWidth(last)
+    }
+    const stop = () => {
+      handle.removeEventListener('pointermove', move)
+      document.body.classList.remove('resizing')
+      if (last !== null) store(() => localStorage, PANEL_WIDTH_KEY, String(last))
+    }
+    handle.setPointerCapture(e.pointerId)
+    handle.addEventListener('pointermove', move)
+    handle.addEventListener('pointerup', stop, { once: true })
+    handle.addEventListener('pointercancel', stop, { once: true })
+    document.body.classList.add('resizing')
+  }, [])
+
+  const reset = useCallback(() => {
+    setWidth(null)
+    store(() => localStorage, PANEL_WIDTH_KEY, null)
+  }, [])
+
+  return { width, full, toggleFull, startDrag, reset }
 }
