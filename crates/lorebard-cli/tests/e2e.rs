@@ -700,6 +700,67 @@ fn subagent_start_hook_gives_the_map_and_a_task_brief() {
 }
 
 #[test]
+fn stop_hook_asks_for_a_module_doc_once() {
+    let env = Env::new();
+    let back = linked_project(&env);
+    // `back/core` is described; `back/api` is still the stub `lore scan` wrote.
+    let body = env.path("core.md");
+    std::fs::write(&body, "# Core\n\n## Purpose\n\nLedger arithmetic.\n").unwrap();
+    env.ok(&["-p", "demo", "module", "set", "back/core", "--summary", "Ledger", "--body-file", body.to_str().unwrap()]);
+    let transcript = env.path("transcript.jsonl");
+    std::fs::write(&transcript, "").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let stop = |session: Option<&str>, active: bool| -> String {
+        let mut input = json!({"cwd": back, "hook_event_name": "Stop", "stop_hook_active": active,
+            "transcript_path": transcript});
+        if let Some(s) = session {
+            input["session_id"] = json!(s);
+        }
+        let out = stdout(run_hook(&env, "stop", &input));
+        if out.trim().is_empty() {
+            return String::new();
+        }
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["decision"], "block");
+        v["reason"].as_str().unwrap().to_string()
+    };
+    assert_eq!(stop(Some("d-1"), false), "", "nothing changed, nothing to ask");
+
+    // Unlogged work in a described module: the log request only.
+    std::fs::write(back.join("crates/core/lib.rs"), "// ledger\n").unwrap();
+    let reason = stop(Some("d-1"), false);
+    assert!(reason.contains("lore log") && !reason.contains("lore module set"), "{reason}");
+    // Unlogged work in a module with an empty doc: also a request to describe it — once.
+    std::fs::write(back.join("crates/api/handler.rs"), "// refunds\n").unwrap();
+    let reason = stop(Some("d-1"), false);
+    assert!(reason.contains("lore log") && reason.contains("lore module set"), "{reason}");
+    assert!(reason.contains("`back/api`") && !reason.contains("`back/core`"), "{reason}");
+    let again = stop(Some("d-1"), false);
+    assert!(again.contains("lore log") && !again.contains("lore module set"), "asked once: {again}");
+    assert_eq!(stop(Some("d-1"), true), "", "while continuing after a block nothing is repeated");
+
+    // The agent logs the work against a module lore has never heard of ("no docs yet").
+    let out =
+        env.ok(&["-p", "demo", "log", "--title", "Refund handler", "-m", "back/api,back/Ghost", "--kind", "feature"]);
+    assert!(out.contains("no docs yet for back/Ghost"), "{out}");
+    let reason = stop(Some("d-1"), true);
+    assert!(reason.contains("`back/ghost`") && !reason.contains("`back/api`"), "only the new one: {reason}");
+    assert!(!reason.contains("lore log --kind"), "no log request while continuing: {reason}");
+    assert_eq!(stop(Some("d-1"), true), "", "no loop");
+    assert!(!stop(Some("d-1"), false).contains("lore module set"));
+
+    // Another session is asked on its own; once the module is described nobody is.
+    assert!(stop(Some("d-2"), true).contains("`back/api`, `back/ghost`"));
+    // Without a session id only the first stop of a turn asks.
+    assert!(stop(None, false).contains("lore module set"));
+    assert_eq!(stop(None, true), "");
+    for id in ["back/api", "back/ghost"] {
+        env.ok(&["-p", "demo", "module", "set", id, "--summary", "Refunds", "--body-file", body.to_str().unwrap()]);
+    }
+    assert_eq!(stop(Some("d-3"), true), "");
+}
+
+#[test]
 fn user_prompt_hook_briefs_once_per_session() {
     let env = Env::new();
     let back = linked_project(&env);

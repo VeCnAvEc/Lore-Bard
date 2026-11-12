@@ -1,5 +1,6 @@
 //! Claude Code hooks. `lore hook stop` blocks the agent from finishing while the repo
-//! it worked in has changes the log does not cover. It never fails: any problem
+//! it worked in has changes the log does not cover, and asks it — once per module per session —
+//! to describe the modules it worked on that have no doc yet. It never fails: any problem
 //! (no project, no git, bad input) means "let the agent stop". `lore hook session-start` gives
 //! every session a small map of the project, so nobody has to remember the skill.
 //! `lore hook user-prompt` adds a short brief for the modules a prompt matches: agents rarely
@@ -12,14 +13,17 @@
 use crate::context;
 use crate::session::{self, Session};
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use lorebard_core::focus::estimate_tokens;
-use lorebard_core::impact;
+use lorebard_core::gitlog::{self, RepoLoc};
 use lorebard_core::ingest::{self, Unlogged};
+use lorebard_core::model::Module;
 use lorebard_core::push;
 use lorebard_core::registry::Registry;
 use lorebard_core::util::clip;
+use lorebard_core::util::normalize_module_id;
 use lorebard_core::Workspace;
+use lorebard_core::{health, impact};
 use serde_json::{json, Value};
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -35,9 +39,8 @@ fn check_stop(project: Option<&str>) -> Result<Option<String>> {
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input)?;
     let input: Value = serde_json::from_str(&input).unwrap_or(json!({}));
-    if input["stop_hook_active"].as_bool() == Some(true) {
-        return Ok(None);
-    }
+    // Already continuing because of a stop hook: the log request is not repeated.
+    let active = input["stop_hook_active"].as_bool() == Some(true);
     let cwd = match input["cwd"].as_str() {
         Some(c) => PathBuf::from(c),
         None => std::env::current_dir()?,
@@ -46,7 +49,64 @@ fn check_stop(project: Option<&str>) -> Result<Option<String>> {
     let ws = Workspace::open(&root)?;
     let Some((repo, checkout)) = ws.checkout_for_dir(&cwd) else { return Ok(None) };
     let session_start = input["transcript_path"].as_str().and_then(|p| created(Path::new(p)));
-    Ok(ingest::unlogged_in(&ws, &repo, Some(&checkout), session_start)?.map(|u| reason(&u)))
+    let unlogged = ingest::unlogged_in(&ws, &repo, Some(&checkout), session_start)?;
+    let undescribed = undescribed_modules(&ws, &repo, &checkout, unlogged.as_ref(), session_start).unwrap_or_default();
+    // One request per module per session. Without a session id there is nothing to remember it in,
+    // so only the first stop of a turn asks.
+    let to_describe = match Session::update(&input, |s| s.ask_docs(&undescribed, MAX_DOC_REQUESTS)) {
+        Some(new) => new,
+        None if active => vec![],
+        None => undescribed.into_iter().take(MAX_DOC_REQUESTS).collect(),
+    };
+    let mut parts: Vec<String> = unlogged.filter(|_| !active).iter().map(reason).collect();
+    if !to_describe.is_empty() {
+        parts.push(describe_request(&to_describe));
+    }
+    Ok((!parts.is_empty()).then(|| parts.join("\n\n")))
+}
+
+const MAX_DOC_REQUESTS: usize = 3;
+
+/// Modules this session worked on that lore knows nothing about: ids its log entries name that
+/// have no doc (what `lore log` reports as "no docs yet"), and modules with an empty doc that own
+/// files of the unlogged changes.
+fn undescribed_modules(
+    ws: &Workspace,
+    repo: &str,
+    checkout: &Path,
+    unlogged: Option<&Unlogged>,
+    session_start: Option<DateTime<Utc>>,
+) -> Result<Vec<String>> {
+    let modules = ws.modules()?;
+    let empty = |id: &str| modules.iter().find(|m| m.meta.id == id).is_none_or(health::is_undescribed);
+    let mut out: Vec<String> = vec![];
+    if let Some(u) = unlogged {
+        let loc = RepoLoc::new(checkout)?;
+        let of_repo: Vec<&Module> = modules.iter().filter(|m| m.meta.repo.as_deref() == Some(repo)).collect();
+        let map = gitlog::PathMap::new(&loc, &of_repo);
+        let files = u.commits.iter().flat_map(|c| &c.files).chain(&u.dirty);
+        out.extend(files.filter_map(|f| map.module_of(f)).map(String::from));
+    }
+    // Entries are dated to the second, so the session start is compared at that precision.
+    if let Some(start) = session_start.map(|s| s.trunc_subsecs(0)) {
+        let logged = ws.entries()?.into_iter().filter(|e| e.meta.date >= start);
+        out.extend(logged.flat_map(|e| e.meta.modules).filter_map(|m| normalize_module_id(&m).ok()));
+    }
+    out.retain(|id| empty(id));
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+fn describe_request(ids: &[String]) -> String {
+    let list = ids.iter().map(|id| format!("`{id}`")).collect::<Vec<_>>().join(", ");
+    format!(
+        "В базе знаний lore нет описания модулей, с которыми ты работал в этой сессии: {list}. Пока контекст свежий, \
+         опиши каждый: `lore module set <id> --summary \"<одна строка: что делает модуль>\" --paths <пути в репозитории> \
+         --depends-on <id модулей>`, а подробности (Purpose, Key files, How it works, Gotchas) — через `--body-file <файл>` \
+         (или MCP-инструмент lore_upsert_module с полями summary, paths, depends_on, body). Пиши только то, что проверил \
+         по коду. Просьба разовая: если модуль не твой или описывать нечего — просто заверши работу."
+    )
 }
 
 fn resolve(project: Option<&str>, cwd: &Path) -> Option<PathBuf> {

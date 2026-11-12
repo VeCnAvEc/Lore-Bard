@@ -79,6 +79,10 @@ lore module path back/auth   # file to edit for the full description
 
 A good module doc has: Purpose, Key files, How it works, Gotchas. Keep it short and factual.
 
+When you finish work on a module that has no doc yet (`lore log` answers "no docs yet", or the doc
+is an empty stub), the Stop hook asks you to describe it — once per module per session. Do it then:
+you know the module better at that moment than any later reader will.
+
 ## 4. Keep it from going stale
 
 - `lore stale` — modules whose code changed after their doc; refresh those docs you touched.

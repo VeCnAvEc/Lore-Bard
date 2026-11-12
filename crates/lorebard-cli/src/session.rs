@@ -39,6 +39,9 @@ struct Data {
     /// Tasks handed to the `Agent` tool whose subagents have not started yet, oldest first.
     #[serde(default)]
     tasks: Vec<Task>,
+    /// Modules the Stop hook already asked this session to describe.
+    #[serde(default)]
+    asked_docs: BTreeSet<String>,
 }
 
 pub struct Session {
@@ -125,6 +128,15 @@ impl Session {
         self.data.tasks.retain(|t| at.saturating_sub(t.at) <= TASK_TTL);
         let i = self.data.tasks.iter().position(|t| t.agent_type == agent_type)?;
         Some(self.data.tasks.remove(i).prompt)
+    }
+
+    /// The first `max` of `modules` this session was not yet asked to describe; they count as
+    /// asked from now on, so the request is never repeated.
+    pub fn ask_docs(&mut self, modules: &[String], max: usize) -> Vec<String> {
+        let new: Vec<String> =
+            modules.iter().filter(|m| !self.data.asked_docs.contains(*m)).take(max).cloned().collect();
+        self.data.asked_docs.extend(new.iter().cloned());
+        new
     }
 
     /// Modules `reader` was already told about.
@@ -219,6 +231,20 @@ mod tests {
         std::fs::write(dir.path().join("s.lock"), "").unwrap();
         assert_eq!(up(&|s| s.take_task("Explore")), None);
         assert!(Session::update_in(dir.path(), "../x", |_| ()).is_none());
+    }
+
+    #[test]
+    fn a_module_doc_is_asked_for_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let ask = |ids: &[&str]| {
+            let ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
+            Session::update_in(dir.path(), "d", |s| s.ask_docs(&ids, 2)).unwrap()
+        };
+        assert_eq!(ask(&["back/a", "back/b", "back/c"]), ["back/a", "back/b"], "capped");
+        assert_eq!(ask(&["back/a", "back/b", "back/c"]), ["back/c"], "the rest comes next time");
+        assert!(ask(&["back/a", "back/b", "back/c"]).is_empty(), "and then never again");
+        let other: Vec<String> = vec!["back/a".into()];
+        assert_eq!(Session::update_in(dir.path(), "d2", |s| s.ask_docs(&other, 2)).unwrap(), ["back/a"]);
     }
 
     #[test]
