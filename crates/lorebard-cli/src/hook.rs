@@ -5,6 +5,9 @@
 //! `lore hook user-prompt` adds a short brief for the modules a prompt matches: agents rarely
 //! ask for context themselves, so it is pushed to them. `lore hook pre-tool-use` does the same
 //! for the first edit of a module: its summary and open risks, without touching the edit itself.
+//! Subagents start with an empty context, so `lore hook subagent-start` gives them the project
+//! map and a brief for their task. The `SubagentStart` event carries no task, so the PreToolUse
+//! hook notes the prompt of each `Agent` call and the subagent that starts next picks it up.
 
 use crate::context;
 use crate::session::{self, Session};
@@ -122,27 +125,61 @@ pub fn pre_tool_use(project: Option<&str>) {
     add_context("PreToolUse", || tool_context(project));
 }
 
+/// The tool that starts a subagent (`Task` in older Claude Code).
+pub const AGENT_TOOLS: &[&str] = &["Agent", "Task"];
+/// The agent type of an `Agent` call that names none.
+const DEFAULT_AGENT: &str = "general-purpose";
+
 fn tool_context(project: Option<&str>) -> Result<Option<String>> {
     let input = hook_input();
-    if !EDIT_TOOLS.contains(&input["tool_name"].as_str().unwrap_or_default()) {
+    let tool = input["tool_name"].as_str().unwrap_or_default();
+    let args = &input["tool_input"];
+    if AGENT_TOOLS.contains(&tool) {
+        // Nothing to say to the caller; the subagent gets its brief when it starts.
+        if let Some(prompt) = args["prompt"].as_str().filter(|p| !p.trim().is_empty()) {
+            let agent = args["subagent_type"].as_str().filter(|a| !a.is_empty()).unwrap_or(DEFAULT_AGENT);
+            Session::update(&input, |s| s.stash_task(agent, prompt));
+        }
         return Ok(None);
     }
-    let args = &input["tool_input"];
+    if !EDIT_TOOLS.contains(&tool) {
+        return Ok(None);
+    }
     let Some(file) = args["file_path"].as_str().or_else(|| args["notebook_path"].as_str()) else { return Ok(None) };
     let cwd = hook_cwd(&input)?;
     let file = lorebard_core::focus::resolve_input(&cwd.join(file));
     // The edited file may sit in another repo of the project than the one the session started in.
     let Some(root) = resolve(project, &cwd).or_else(|| resolve(project, file.parent()?)) else { return Ok(None) };
     let ws = Workspace::open(&root)?;
-    let mut state = Session::of_hook(&input);
     let reader = session::reader(&input);
-    let seen = state.as_ref().map(|s| s.seen(reader)).unwrap_or_default();
+    let seen = Session::of_hook(&input).map(|s| s.seen(reader)).unwrap_or_default();
     let Some(hint) = push::edit_hint(&ws, &file, &seen)? else { return Ok(None) };
-    if let Some(state) = state.as_mut() {
-        state.mark(reader, &hint.modules);
-        let _ = state.save();
-    }
+    Session::update(&input, |s| s.mark(reader, &hint.modules));
     Ok(Some(hint.text).filter(|t| !t.is_empty()))
+}
+
+/// SubagentStart hook: the project map and, when the `Agent` call was seen, a brief for the task.
+pub fn subagent_start(project: Option<&str>) {
+    add_context("SubagentStart", || subagent_context(project));
+}
+
+fn subagent_context(project: Option<&str>) -> Result<Option<String>> {
+    let input = hook_input();
+    let cwd = hook_cwd(&input)?;
+    let Some(root) = resolve(project, &cwd) else { return Ok(None) };
+    let ws = Workspace::open(&root)?;
+    let mut out = subagent_text(&ws, ws.repo_for_dir(&cwd).as_deref());
+    let agent_type = input["agent_type"].as_str().filter(|a| !a.is_empty()).unwrap_or(DEFAULT_AGENT);
+    let task = Session::update(&input, |s| s.take_task(agent_type)).flatten();
+    // A subagent starts with an empty context: nothing was delivered to it yet.
+    if let Some(brief) = task.and_then(|t| push::prompt_brief(&ws, &t, &Default::default()).ok().flatten()) {
+        if let Some(agent) = input["agent_id"].as_str().filter(|a| !a.is_empty()) {
+            Session::update(&input, |s| s.mark(agent, &brief.modules));
+        }
+        out += "\n";
+        out += &brief.text;
+    }
+    Ok(Some(out))
 }
 
 fn hook_cwd(input: &Value) -> Result<PathBuf> {
@@ -157,14 +194,10 @@ fn prompt_context(project: Option<&str>) -> Result<Option<String>> {
     let Some(prompt) = input["prompt"].as_str() else { return Ok(None) };
     let Some(root) = resolve(project, &hook_cwd(&input)?) else { return Ok(None) };
     let ws = Workspace::open(&root)?;
-    let mut state = Session::of_hook(&input);
     let reader = session::reader(&input);
-    let seen = state.as_ref().map(|s| s.seen(reader)).unwrap_or_default();
+    let seen = Session::of_hook(&input).map(|s| s.seen(reader)).unwrap_or_default();
     let Some(brief) = push::prompt_brief(&ws, prompt, &seen)? else { return Ok(None) };
-    if let Some(state) = state.as_mut() {
-        state.mark(reader, &brief.modules);
-        let _ = state.save();
-    }
+    Session::update(&input, |s| s.mark(reader, &brief.modules));
     Ok(Some(brief.text))
 }
 
@@ -186,16 +219,13 @@ fn hook_input() -> Value {
 fn session_context(project: Option<&str>) -> Result<Option<String>> {
     let input = hook_input();
     // After `/clear` or a compaction the briefs are gone from the context: they may be told again.
-    if let Some(mut state) = Session::of_hook(&input) {
-        match input["source"].as_str() {
-            Some("clear" | "compact") => {
-                state.forget(session::MAIN);
-                let _ = state.save();
-            }
-            _ => {
-                if let Ok(home) = lorebard_core::registry::home_dir() {
-                    Session::prune(&home.join("sessions"));
-                }
+    match input["source"].as_str() {
+        Some("clear" | "compact") => {
+            Session::update(&input, |s| s.forget(session::MAIN));
+        }
+        _ => {
+            if let Ok(home) = lorebard_core::registry::home_dir() {
+                Session::prune(&home.join("sessions"));
             }
         }
     }
@@ -236,6 +266,14 @@ fn risks_text(ws: &Workspace, repo: Option<&str>) -> String {
         out += &format!("- {}{on}\n", clip(&r.title, 90));
     }
     out
+}
+
+const HOW_TO_REPORT: &str = "You are a subagent: do not write the lore log yourself — say in your report what you \
+changed and why, so the agent that started you records it.\n";
+
+/// [`context_text`] for a subagent: the same map, but the log is the parent's job.
+fn subagent_text(ws: &Workspace, repo: Option<&str>) -> String {
+    context_text(ws, repo).replace(HOW_TO_LOG, HOW_TO_REPORT)
 }
 
 /// Each part is capped on its own, so the total cannot grow with the project.

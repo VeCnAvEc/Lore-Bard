@@ -140,7 +140,7 @@ enum Cmd {
         claude: bool,
         #[arg(long)]
         codex: bool,
-        /// Add the lore hooks (Stop, SessionStart, UserPromptSubmit, PreToolUse) to Claude Code settings.json
+        /// Add the lore hooks (Stop, SessionStart, UserPromptSubmit, PreToolUse, SubagentStart) to Claude Code settings.json
         #[arg(long)]
         hooks: bool,
         /// Claude Code config dir (default: ~/.claude)
@@ -252,6 +252,8 @@ enum HookCmd {
     UserPrompt,
     /// PreToolUse hook: a hint for the first edit of a module in the session (never blocks the edit)
     PreToolUse,
+    /// SubagentStart hook: the project map and a task brief for a starting subagent
+    SubagentStart,
 }
 
 #[derive(Subcommand)]
@@ -495,6 +497,7 @@ fn run(cli: Cli) -> Result<()> {
                 HookCmd::SessionStart => hook::session_start(project),
                 HookCmd::UserPrompt => hook::user_prompt(project),
                 HookCmd::PreToolUse => hook::pre_tool_use(project),
+                HookCmd::SubagentStart => hook::subagent_start(project),
             }
             Ok(())
         }

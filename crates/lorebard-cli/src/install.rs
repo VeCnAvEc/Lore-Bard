@@ -35,6 +35,9 @@ map at session start, a short brief of the modules a user prompt matches, and a 
 open risks) before your first edit of a module. It is a starting point, shown once per module per
 session — run `lore tell --for` when the task is larger than that.
 
+Subagents get the project map and a brief for their task the same way. A subagent does not write
+the log: it reports what it changed and why, and the agent that started it records the change.
+
 If the command says no project is found, ask the user which project this repo belongs to
 (`lore projects`), then `lore repo add <name> --path .` inside the context repo or pass `--project`.
 
@@ -143,8 +146,9 @@ pub const STOP_HOOK: &str = "lore hook stop";
 pub const SESSION_START_HOOK: &str = "lore hook session-start";
 pub const USER_PROMPT_HOOK: &str = "lore hook user-prompt";
 pub const PRE_TOOL_USE_HOOK: &str = "lore hook pre-tool-use";
-/// The tools `lore hook pre-tool-use` acts on (see `hook::EDIT_TOOLS`).
-pub const PRE_TOOL_USE_MATCHER: &str = "Edit|Write|MultiEdit|NotebookEdit";
+/// The tools `lore hook pre-tool-use` acts on (see `hook::EDIT_TOOLS` and `hook::AGENT_TOOLS`).
+pub const PRE_TOOL_USE_MATCHER: &str = "Edit|Write|MultiEdit|NotebookEdit|Agent|Task";
+pub const SUBAGENT_START_HOOK: &str = "lore hook subagent-start";
 /// Hooks that only add context get a short timeout: a stuck one must not hold the agent.
 const CONTEXT_TIMEOUT: Option<u64> = Some(15);
 
@@ -159,6 +163,8 @@ pub const HOOKS: &[HookSpec] = &[
         matcher: Some(PRE_TOOL_USE_MATCHER),
         timeout: CONTEXT_TIMEOUT,
     },
+    // No matcher: every agent type.
+    HookSpec { event: "SubagentStart", command: SUBAGENT_START_HOOK, matcher: None, timeout: CONTEXT_TIMEOUT },
 ];
 
 /// Adds a command hook to Claude Code settings unless it is already there; an installed hook
@@ -274,7 +280,8 @@ mod tests {
                 "SessionStart": [{"hooks": [{"type": "command", "command": SESSION_START_HOOK}]}],
                 "UserPromptSubmit": [{"hooks": [{"type": "command", "command": USER_PROMPT_HOOK, "timeout": 15}]}],
                 "PreToolUse": [{"matcher": PRE_TOOL_USE_MATCHER, "hooks": [
-                    {"type": "command", "command": PRE_TOOL_USE_HOOK, "timeout": 15}]}]
+                    {"type": "command", "command": PRE_TOOL_USE_HOOK, "timeout": 15}]}],
+                "SubagentStart": [{"hooks": [{"type": "command", "command": SUBAGENT_START_HOOK, "timeout": 15}]}]
             }})
         );
         std::fs::remove_dir_all(&dir).unwrap();
@@ -302,6 +309,29 @@ mod tests {
         assert_eq!(start.len(), 2);
         assert_eq!(start[0], existing["hooks"]["SessionStart"][0]);
         assert_eq!(start[1]["hooks"][0]["command"], SESSION_START_HOOK);
+    }
+
+    #[test]
+    fn an_older_install_is_upgraded_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        // What lore wrote before it knew about subagents.
+        let old = json!({"hooks": {
+            "Stop": [{"hooks": [{"type": "command", "command": STOP_HOOK}]}],
+            "PreToolUse": [{"matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": [
+                {"type": "command", "command": PRE_TOOL_USE_HOOK, "timeout": 15}]}]
+        }});
+        std::fs::write(dir.path().join("settings.json"), old.to_string()).unwrap();
+        assert!(hooks(dir.path()).unwrap().1);
+        assert!(!hooks(dir.path()).unwrap().1);
+        let v: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.path().join("settings.json")).unwrap()).unwrap();
+        let pre = v["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!((pre.len(), &pre[0]["matcher"]), (1, &json!(PRE_TOOL_USE_MATCHER)));
+        for spec in HOOKS {
+            let groups = v["hooks"][spec.event].as_array().unwrap();
+            assert_eq!(groups.len(), 1, "{}", spec.event);
+            assert_eq!(groups[0]["hooks"][0]["command"], spec.command);
+        }
     }
 
     #[test]

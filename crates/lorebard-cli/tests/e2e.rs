@@ -549,7 +549,8 @@ fn install_hooks_uses_the_given_dir() {
     assert_eq!(v["hooks"]["Stop"][0]["hooks"][0]["command"], "lore hook stop");
     assert_eq!(v["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"], "lore hook user-prompt");
     assert_eq!(v["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "lore hook pre-tool-use");
-    assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "Edit|Write|MultiEdit|NotebookEdit");
+    assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "Edit|Write|MultiEdit|NotebookEdit|Agent|Task");
+    assert_eq!(v["hooks"]["SubagentStart"][0]["hooks"][0]["command"], "lore hook subagent-start");
 }
 
 /// Runs `lore hook <name>` with `input` on stdin, from a directory that belongs to no project.
@@ -637,6 +638,65 @@ fn pre_tool_use_hook_hints_on_the_first_edit_of_a_module() {
         let out = run_hook(&env, "pre-tool-use", &input);
         assert!(out.status.success() && out.stdout.is_empty(), "{input}");
     }
+}
+
+#[test]
+fn subagent_start_hook_gives_the_map_and_a_task_brief() {
+    let env = Env::new();
+    let back = linked_project(&env);
+    env.ok(&["-p", "demo", "module", "set", "back/api", "--summary", "HTTP endpoints for invoices and refunds"]);
+    let spawn = |session: &str, agent: Option<&str>, prompt: &str| {
+        let mut args = json!({"prompt": prompt, "description": "work"});
+        if let Some(a) = agent {
+            args["subagent_type"] = json!(a);
+        }
+        let input = json!({"session_id": session, "cwd": back, "hook_event_name": "PreToolUse", "tool_name": "Agent",
+            "tool_input": args});
+        let out = run_hook(&env, "pre-tool-use", &input);
+        assert!(out.status.success() && out.stdout.is_empty(), "the Agent call itself gets nothing");
+    };
+    let start = |session: &str, id: &str, agent: &str| {
+        let input = json!({"session_id": session, "cwd": back, "hook_event_name": "SubagentStart", "agent_id": id,
+            "agent_type": agent});
+        hook_context(&env, "subagent-start", "SubagentStart", &input)
+    };
+    let refunds = "Find why the refunds endpoint returns 500 for old invoices";
+    spawn("a-1", Some("Explore"), refunds);
+    spawn("a-1", None, "Bump the helm chart and the grafana dashboards");
+
+    // No Agent call of this type was seen: the map only.
+    let plan = start("a-1", "agent-0", "Plan");
+    for s in ["Project `demo`", "Current repo: `back`", "lore tell --for", "You are a subagent"] {
+        assert!(plan.contains(s), "missing `{s}` in\n{plan}");
+    }
+    assert!(!plan.contains("must record it") && !plan.contains("Modules it most likely touches"), "{plan}");
+
+    let explore = start("a-1", "agent-1", "Explore");
+    assert!(explore.contains("Project `demo`") && explore.contains("`back/api` **"), "{explore}");
+    assert!(lorebard_core::focus::estimate_tokens(&explore) <= 1200, "{explore}");
+    assert!(!start("a-1", "agent-2", "Explore").contains("`back/api` **"), "a task is paired with one subagent");
+    // The default agent type had a task nothing in the project matches: the map only.
+    let general = start("a-1", "agent-3", "general-purpose");
+    assert!(general.contains("Project `demo`") && !general.contains("Modules it most likely touches"), "{general}");
+
+    // The brief went to the subagent, not to the main conversation; the subagent is not told twice.
+    let ask = |agent: Option<&str>| {
+        let mut input = json!({"session_id": "a-1", "cwd": back, "prompt": refunds});
+        if let Some(a) = agent {
+            input["agent_id"] = json!(a);
+        }
+        hook_context(&env, "user-prompt", "UserPromptSubmit", &input)
+    };
+    assert_eq!(ask(Some("agent-1")), "");
+    assert!(ask(None).contains("`back/api`"));
+
+    let unrelated = env.path("unrelated");
+    for input in [json!({"cwd": unrelated, "agent_type": "Explore"}), json!("junk")] {
+        let out = run_hook(&env, "subagent-start", &input);
+        assert!(out.status.success() && out.stdout.is_empty(), "{input}");
+    }
+    // Without a session id there is no pairing, but the map still comes.
+    assert!(hook_context(&env, "subagent-start", "SubagentStart", &json!({"cwd": back})).contains("Project `demo`"));
 }
 
 #[test]
