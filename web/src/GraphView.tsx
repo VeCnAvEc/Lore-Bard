@@ -66,6 +66,9 @@ function isBase(graph: Graph, id: string): boolean {
 
 type Dir = 'LR' | 'TB'
 type XY = { x: number; y: number }
+/** Module positions by id: one step of the drag history. */
+type Layout = Record<string, XY>
+const HISTORY_LIMIT = 50
 
 type ModuleData = {
   stale: number
@@ -518,7 +521,26 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
     [structure, dir, posKey, repos, fit],
   )
 
-  useEffect(() => rebuild(true), [rebuild])
+  // ---- undo / redo of dragged positions (Ctrl+Z, Ctrl+Shift+Z) ----
+  const nodesRef = useRef<Node[]>([])
+  nodesRef.current = nodes
+  const history = useRef<{ undo: Layout[]; redo: Layout[] }>({ undo: [], redo: [] })
+  const [steps, setSteps] = useState({ undo: 0, redo: 0 })
+  const syncSteps = () => setSteps({ undo: history.current.undo.length, redo: history.current.redo.length })
+  const snapshot = (): Layout => Object.fromEntries(nodesRef.current.filter((n) => n.type === 'module').map((n) => [n.id, n.position]))
+  const remember = useCallback((before: Layout) => {
+    const h = history.current
+    h.undo = [...h.undo.slice(-(HISTORY_LIMIT - 1)), before]
+    h.redo = []
+    syncSteps()
+  }, [])
+
+  // A different set of modules or direction is a different layout: its history starts empty.
+  useEffect(() => {
+    history.current = { undo: [], redo: [] }
+    syncSteps()
+    rebuild(true)
+  }, [rebuild])
 
   // Data-only refresh (entry counts, titles): patch in place, keep positions.
   useEffect(() => {
@@ -560,6 +582,35 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
     })
   }, [posKey, focusMode])
 
+  const dragFrom = useRef<{ layout: Layout; at: XY } | null>(null)
+  const onNodeDragStart = useCallback((_: unknown, n: Node) => {
+    dragFrom.current = { layout: snapshot(), at: n.position }
+  }, [])
+  const onNodeDragStop = useCallback(
+    (_: unknown, n: Node) => {
+      const from = dragFrom.current
+      dragFrom.current = null
+      // A click without movement is not a step worth undoing.
+      if (from && (from.at.x !== n.position.x || from.at.y !== n.position.y)) remember(from.layout)
+      persist()
+    },
+    [persist, remember],
+  )
+
+  const travel = useCallback(
+    (back: boolean) => {
+      const h = history.current
+      const [from, to] = back ? [h.undo, h.redo] : [h.redo, h.undo]
+      const target = from.pop()
+      if (!target) return
+      to.push(snapshot())
+      syncSteps()
+      setNodes((nds) => withGroups(nds.map((n) => (n.type === 'module' && target[n.id] ? { ...n, position: target[n.id] } : n)), repos, !focusMode))
+      if (!focusMode) save(posKey, target)
+    },
+    [repos, focusMode, posKey],
+  )
+
   // Fly to the selected module (sidebar, search, click). Not in neighbourhood mode — it refits instead.
   const lastSelected = useRef<string | null>(null)
   useEffect(() => {
@@ -582,13 +633,21 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
       const t = e.target as HTMLElement
       if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable) return
       const k = e.key.toLowerCase()
+      // By physical key, so it works in any keyboard layout.
+      if (e.ctrlKey || e.metaKey) {
+        const redo = e.code === 'KeyY' || (e.code === 'KeyZ' && e.shiftKey)
+        if (!redo && e.code !== 'KeyZ') return
+        e.preventDefault()
+        travel(!redo)
+        return
+      }
       if (k === 'escape') onSelect(null)
       if (k === 'f' || k === 'а') fit()
       if ((k === 'n' || k === 'т') && selected) setNeighbourhood((v) => !v)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onSelect, fit, selected])
+  }, [onSelect, fit, selected, travel])
 
   // ---- relations of the focused module (hover wins over selection) ----
   const focus = hover ?? selected
@@ -697,6 +756,7 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
     save(`${storageKey}:hideBase`, !hideBase)
   }
   const resetLayout = () => {
+    remember(snapshot())
     save(posKey, {})
     rebuild(false)
   }
@@ -723,7 +783,8 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
       edges={edges}
       nodeTypes={nodeTypes}
       onNodesChange={onNodesChange}
-      onNodeDragStop={persist}
+      onNodeDragStart={onNodeDragStart}
+      onNodeDragStop={onNodeDragStop}
       onNodeClick={onNodeClick}
       onNodeDoubleClick={onNodeDoubleClick}
       onNodeMouseEnter={onNodeMouseEnter}
@@ -788,6 +849,12 @@ function Flow({ graph, repos, hidden, selected, onSelect, storageKey, dead, dead
             ↺ Авто-раскладка
           </button>
         )}
+        <button onClick={() => travel(true)} disabled={!steps.undo} title="Отменить перемещение (Ctrl+Z)" aria-label="Отменить перемещение">
+          ↶
+        </button>
+        <button onClick={() => travel(false)} disabled={!steps.redo} title="Вернуть перемещение (Ctrl+Shift+Z)" aria-label="Вернуть перемещение">
+          ↷
+        </button>
         <button onClick={fit} title="Показать всё (F)">
           ⤢
         </button>

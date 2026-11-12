@@ -182,6 +182,7 @@ code, pre { font-family: 'JetBrains Mono', ui-monospace, 'Cascadia Code', Consol
   font-size: 12.5px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15); transition: border-color 0.15s, background 0.15s;
 }
 .graph-toolbar button:hover { border-color: var(--accent); }
+.graph-toolbar button:disabled { opacity: 0.4; cursor: default; border-color: var(--line); }
 .graph-toolbar button.on { background: color-mix(in srgb, var(--accent) 18%, var(--bg-2)); border-color: var(--accent); }
 /* sits to the right of the zoom controls; collapsed to a pill by default */
 .graph-legend { margin-left: 56px !important; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; font-size: 12px; }
