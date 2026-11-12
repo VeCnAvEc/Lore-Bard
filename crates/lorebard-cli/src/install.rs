@@ -31,8 +31,9 @@ and what to do. Don't build on top of a critical or high risk without telling th
 MCP: `lore_brief` with `task` / `files`, `lore_which`, `lore_search`, `lore_risks`.
 
 With `lore install --hooks` some of this arrives by itself, as "Lore Bard: ..." context: a project
-map at session start and a short brief of the modules a user prompt matches. It is a starting
-point, shown once per module per session — run `lore tell --for` when the task is larger than that.
+map at session start, a short brief of the modules a user prompt matches, and a hint (summary,
+open risks) before your first edit of a module. It is a starting point, shown once per module per
+session — run `lore tell --for` when the task is larger than that.
 
 If the command says no project is found, ask the user which project this repo belongs to
 (`lore projects`), then `lore repo add <name> --path .` inside the context repo or pass `--project`.
@@ -141,6 +142,9 @@ pub struct HookSpec {
 pub const STOP_HOOK: &str = "lore hook stop";
 pub const SESSION_START_HOOK: &str = "lore hook session-start";
 pub const USER_PROMPT_HOOK: &str = "lore hook user-prompt";
+pub const PRE_TOOL_USE_HOOK: &str = "lore hook pre-tool-use";
+/// The tools `lore hook pre-tool-use` acts on (see `hook::EDIT_TOOLS`).
+pub const PRE_TOOL_USE_MATCHER: &str = "Edit|Write|MultiEdit|NotebookEdit";
 /// Hooks that only add context get a short timeout: a stuck one must not hold the agent.
 const CONTEXT_TIMEOUT: Option<u64> = Some(15);
 
@@ -149,6 +153,12 @@ pub const HOOKS: &[HookSpec] = &[
     // No matcher, so it runs on every session source.
     HookSpec { event: "SessionStart", command: SESSION_START_HOOK, matcher: None, timeout: None },
     HookSpec { event: "UserPromptSubmit", command: USER_PROMPT_HOOK, matcher: None, timeout: CONTEXT_TIMEOUT },
+    HookSpec {
+        event: "PreToolUse",
+        command: PRE_TOOL_USE_HOOK,
+        matcher: Some(PRE_TOOL_USE_MATCHER),
+        timeout: CONTEXT_TIMEOUT,
+    },
 ];
 
 /// Adds a command hook to Claude Code settings unless it is already there; an installed hook
@@ -247,7 +257,9 @@ mod tests {
         assert!(!hooks(&dir).unwrap().1, "second install changes nothing");
         let v: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
         assert_eq!(v["model"], "opus");
-        assert_eq!(v["hooks"]["PreToolUse"], existing["hooks"]["PreToolUse"]);
+        assert_eq!(v["hooks"]["PreToolUse"][0], existing["hooks"]["PreToolUse"][0], "a foreign hook is kept as is");
+        assert_eq!(v["hooks"]["PreToolUse"][1]["matcher"], PRE_TOOL_USE_MATCHER);
+        assert_eq!(v["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
         let stop = v["hooks"]["Stop"].as_array().unwrap();
         assert_eq!(stop.len(), 2);
         assert_eq!(stop[1]["hooks"][0]["command"], STOP_HOOK);
@@ -260,7 +272,9 @@ mod tests {
             json!({"hooks": {
                 "Stop": [{"hooks": [{"type": "command", "command": STOP_HOOK}]}],
                 "SessionStart": [{"hooks": [{"type": "command", "command": SESSION_START_HOOK}]}],
-                "UserPromptSubmit": [{"hooks": [{"type": "command", "command": USER_PROMPT_HOOK, "timeout": 15}]}]
+                "UserPromptSubmit": [{"hooks": [{"type": "command", "command": USER_PROMPT_HOOK, "timeout": 15}]}],
+                "PreToolUse": [{"matcher": PRE_TOOL_USE_MATCHER, "hooks": [
+                    {"type": "command", "command": PRE_TOOL_USE_HOOK, "timeout": 15}]}]
             }})
         );
         std::fs::remove_dir_all(&dir).unwrap();

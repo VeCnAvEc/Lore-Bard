@@ -3,7 +3,8 @@
 //! (no project, no git, bad input) means "let the agent stop". `lore hook session-start` gives
 //! every session a small map of the project, so nobody has to remember the skill.
 //! `lore hook user-prompt` adds a short brief for the modules a prompt matches: agents rarely
-//! ask for context themselves, so it is pushed to them.
+//! ask for context themselves, so it is pushed to them. `lore hook pre-tool-use` does the same
+//! for the first edit of a module: its summary and open risks, without touching the edit itself.
 
 use crate::context;
 use crate::session::{self, Session};
@@ -110,6 +111,38 @@ pub fn session_start(project: Option<&str>) {
 /// UserPromptSubmit hook: a short brief for the modules the prompt matches.
 pub fn user_prompt(project: Option<&str>) {
     add_context("UserPromptSubmit", || prompt_context(project));
+}
+
+/// Tools that write a file; their input names it in `file_path` (`notebook_path` for notebooks).
+pub const EDIT_TOOLS: &[&str] = &["Edit", "Write", "MultiEdit", "NotebookEdit"];
+
+/// PreToolUse hook: a hint for the first edit of a module in the session. It only adds context —
+/// no permission decision, so the edit goes on exactly as it would without the hook.
+pub fn pre_tool_use(project: Option<&str>) {
+    add_context("PreToolUse", || tool_context(project));
+}
+
+fn tool_context(project: Option<&str>) -> Result<Option<String>> {
+    let input = hook_input();
+    if !EDIT_TOOLS.contains(&input["tool_name"].as_str().unwrap_or_default()) {
+        return Ok(None);
+    }
+    let args = &input["tool_input"];
+    let Some(file) = args["file_path"].as_str().or_else(|| args["notebook_path"].as_str()) else { return Ok(None) };
+    let cwd = hook_cwd(&input)?;
+    let file = lorebard_core::focus::resolve_input(&cwd.join(file));
+    // The edited file may sit in another repo of the project than the one the session started in.
+    let Some(root) = resolve(project, &cwd).or_else(|| resolve(project, file.parent()?)) else { return Ok(None) };
+    let ws = Workspace::open(&root)?;
+    let mut state = Session::of_hook(&input);
+    let reader = session::reader(&input);
+    let seen = state.as_ref().map(|s| s.seen(reader)).unwrap_or_default();
+    let Some(hint) = push::edit_hint(&ws, &file, &seen)? else { return Ok(None) };
+    if let Some(state) = state.as_mut() {
+        state.mark(reader, &hint.modules);
+        let _ = state.save();
+    }
+    Ok(Some(hint.text).filter(|t| !t.is_empty()))
 }
 
 fn hook_cwd(input: &Value) -> Result<PathBuf> {

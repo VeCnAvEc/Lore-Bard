@@ -548,6 +548,8 @@ fn install_hooks_uses_the_given_dir() {
     assert_eq!(v["hooks"]["SessionStart"][0]["hooks"][0]["command"], "lore hook session-start");
     assert_eq!(v["hooks"]["Stop"][0]["hooks"][0]["command"], "lore hook stop");
     assert_eq!(v["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"], "lore hook user-prompt");
+    assert_eq!(v["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "lore hook pre-tool-use");
+    assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "Edit|Write|MultiEdit|NotebookEdit");
 }
 
 /// Runs `lore hook <name>` with `input` on stdin, from a directory that belongs to no project.
@@ -574,6 +576,67 @@ fn hook_context(env: &Env, name: &str, event: &str, input: &Value) -> String {
     let v: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["hookSpecificOutput"]["hookEventName"], event);
     v["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn pre_tool_use_hook_hints_on_the_first_edit_of_a_module() {
+    let env = Env::new();
+    let back = linked_project(&env);
+    env.ok(&["-p", "demo", "module", "set", "back/api", "--summary", "HTTP endpoints for invoices"]);
+    env.ok(&[
+        "-p",
+        "demo",
+        "risk",
+        "add",
+        "--title",
+        "Refund is not idempotent",
+        "--severity",
+        "high",
+        "-m",
+        "back/api",
+    ]);
+    let api = back.join("crates/api/src/refund.rs");
+    let edit = |session: &str, tool: &str, args: Value| {
+        let input = json!({"session_id": session, "cwd": back, "hook_event_name": "PreToolUse", "tool_name": tool,
+            "tool_input": args, "tool_use_id": "toolu_1"});
+        let out = stdout(run_hook(&env, "pre-tool-use", &input));
+        if out.trim().is_empty() {
+            return String::new();
+        }
+        let v: Value = serde_json::from_str(&out).unwrap();
+        let hook = v["hookSpecificOutput"].as_object().unwrap();
+        // Context only: nothing that could allow, deny or rewrite the edit.
+        let keys: Vec<&str> = hook.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["hookEventName", "additionalContext"], "{v}");
+        assert_eq!(v.as_object().unwrap().len(), 1, "{v}");
+        hook["additionalContext"].as_str().unwrap().to_string()
+    };
+    // A file that does not exist yet (Write) is owned by its module too.
+    let text = edit("e-1", "Write", json!({"file_path": api, "content": "fn refund() {}"}));
+    for s in ["`refund.rs` belongs to module `back/api`", "HTTP endpoints for invoices", "open risk **high** Refund"] {
+        assert!(text.contains(s), "missing `{s}` in\n{text}");
+    }
+    let same_module = back.join("crates/api/Cargo.toml");
+    assert_eq!(edit("e-1", "Edit", json!({"file_path": same_module, "old_string": "a", "new_string": "b"})), "");
+    assert_eq!(edit("e-1", "MultiEdit", json!({"file_path": api})), "", "once per module per session");
+    assert!(edit("e-2", "Edit", json!({"file_path": api})).contains("back/api"), "a new session is told again");
+    assert!(edit("e-1", "NotebookEdit", json!({"notebook_path": api})).is_empty());
+    // The prompt brief and the edit hint share one memory.
+    let prompt = json!({"session_id": "e-3", "cwd": back, "prompt": "Fix the invoices endpoints of the HTTP api"});
+    assert!(hook_context(&env, "user-prompt", "UserPromptSubmit", &prompt).contains("`back/api`"));
+    assert_eq!(edit("e-3", "Edit", json!({"file_path": api})), "");
+
+    // Silent: other tools, files of no module, a module with nothing written about it, junk.
+    assert_eq!(edit("e-4", "Bash", json!({"command": "rm -rf x", "file_path": api})), "");
+    assert_eq!(edit("e-4", "Read", json!({"file_path": api})), "");
+    assert_eq!(edit("e-4", "Edit", json!({"file_path": back.join("README.md")})), "");
+    assert_eq!(edit("e-4", "Edit", json!({"file_path": back.join("crates/core/src/lib.rs")})), "");
+    assert_eq!(edit("e-4", "Edit", json!({"file_path": env.path("elsewhere/x.rs")})), "");
+    for input in [json!({"tool_name": "Edit"}), json!({"tool_name": "Edit", "tool_input": {"file_path": 7}}), json!([])]
+    {
+        let out = run_hook(&env, "pre-tool-use", &input);
+        assert!(out.status.success() && out.stdout.is_empty(), "{input}");
+    }
 }
 
 #[test]
