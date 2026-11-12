@@ -114,11 +114,24 @@ pub fn refresh_cmd(project: Option<&str>, module: Option<&str>, limit: usize) ->
 
 pub fn usage_cmd(project: Option<&str>, days: Option<u32>, home: Option<&std::path::Path>, json: bool) -> Result<()> {
     let ws = context::open(project)?;
-    let report = usage::report(&ws, &usage::claude_home(home)?, days, chrono::Utc::now())?;
+    let now = chrono::Utc::now();
+    let report = usage::report(&ws, &usage::claude_home(home)?, days, now)?;
+    let commits = lorebard_core::coverage::commits(&ws, days, now)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        let mut value = serde_json::to_value(&report)?;
+        value["commit_coverage"] = serde_json::to_value(&commits)?;
+        println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
         print!("{}", usage::render(&report));
+        match (commits.since, commits.total) {
+            (Some(since), total) if total > 0 => println!(
+                "- Коммиты с записью в логе: {} из {total} ({:.0}%), с {}.",
+                commits.logged,
+                commits.logged as f64 / total as f64 * 100.0,
+                since.format("%Y-%m-%d")
+            ),
+            _ => println!("- Коммиты с записью в логе: нет данных (пустой лог или репы не привязаны)."),
+        }
     }
     Ok(())
 }

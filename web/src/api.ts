@@ -75,6 +75,17 @@ export type Usage = {
   threads: UsageCohort
   overhead: { lore_calls: number; result_tokens_est: number; tokens_per_session_est: number; share_of_new_input_pct: number | null }
   caveats: string[]
+  discipline: Discipline
+}
+export type DisciplineWeek = { week: string; sessions: number; with_lore: number; edited: number; briefed_first: number }
+/** `briefed_first` is out of `edited`: sessions that never edited a file can't brief "before the first edit". */
+export type Discipline = { sessions: number; with_lore: number; edited: number; briefed_first: number; weeks: DisciplineWeek[]; caveats: string[] }
+export type CommitCoverage = {
+  since: string | null
+  total: number
+  logged: number
+  repos: { name: string; total: number; logged: number; skipped: string | null }[]
+  weeks: { week: string; total: number; logged: number }[]
 }
 export type DeadCount = { files: number; exports: number; endpoints: number }
 
@@ -270,6 +281,7 @@ export const api = {
   risks: () => get<Risk[]>('/api/risks'),
   setRiskStatus: (id: string, status: RiskStatus) => send<Risk>('PUT', `/api/risk?id=${q(id)}`, { status }),
   usage: () => get<Usage>('/api/usage'),
+  coverage: () => get<CommitCoverage>('/api/coverage'),
   apiLinks: () => get<ApiReport>('/api/apilinks'),
   endpoints: () => get<EndpointsReport>('/api/endpoints'),
   syncStatus: () => get<SyncStatus>('/api/sync'),

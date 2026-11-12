@@ -5,6 +5,7 @@ pub mod apilinks;
 pub mod apiparams;
 pub mod brief;
 pub mod config;
+pub mod coverage;
 pub mod deadcode;
 pub mod deadnpm;
 pub mod deadpy;

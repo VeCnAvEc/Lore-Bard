@@ -11,15 +11,18 @@ const ROWS: [string, (g: UsageGroup) => string][] = [
   ['Grep / Glob / Read', (g) => `${count(g.mean_grep)} / ${count(g.mean_glob)} / ${count(g.mean_read)}`],
 ]
 
-/** Sessions with and without lore. The percentage appears only with enough sessions in both groups. */
-export default function UsageCard() {
+/** The transcripts are read once for both cards that use them. */
+export function useUsage() {
   const [data, setData] = useState<Usage | null>(null)
   const [error, setError] = useState<string | null>(null)
-
   useEffect(() => {
     api.usage().then(setData).catch((e) => setError(String(e)))
   }, [])
+  return { data, error }
+}
 
+/** Sessions with and without lore. The percentage appears only with enough sessions in both groups. */
+export default function UsageCard({ data, error }: { data: Usage | null; error: string | null }) {
   return (
     <section className="st-card">
       <h3>Окупается ли lore</h3>

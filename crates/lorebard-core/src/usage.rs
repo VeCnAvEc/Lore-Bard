@@ -9,9 +9,10 @@
 //! The comparison is observational: nobody assigned sessions to the groups. The report says so and
 //! withholds percentages below [`MIN_SAMPLE`] sessions per group.
 
+use crate::stats::{week_start, weeks_between};
 use crate::Workspace;
 use anyhow::{Context, Result};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -54,7 +55,34 @@ pub struct UsageReport {
     /// Every transcript file on its own: a subagent is a shorter, more uniform unit of work.
     pub threads: Cohort,
     pub overhead: Overhead,
+    /// Do agents ask lore before they edit; see [`Discipline`].
+    pub discipline: Discipline,
     pub caveats: Vec<String>,
+}
+
+/// How agents use lore, counted over the same sessions as the rest of the report.
+#[derive(Debug, Default, Serialize)]
+pub struct Discipline {
+    pub sessions: usize,
+    /// Sessions with any lore call.
+    pub with_lore: usize,
+    /// Sessions that edited at least one file; the base of `briefed_first`.
+    pub edited: usize,
+    /// Editing sessions that asked for a brief (`lore tell`, `lore brief`, `lore_brief`) before
+    /// their first edit.
+    pub briefed_first: usize,
+    /// By the week a session started in, without gaps, oldest first.
+    pub weeks: Vec<DisciplineWeek>,
+    pub caveats: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DisciplineWeek {
+    pub week: NaiveDate,
+    pub sessions: usize,
+    pub with_lore: usize,
+    pub edited: usize,
+    pub briefed_first: usize,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -155,7 +183,19 @@ struct Tally {
     tools: HashMap<String, Tool>,
     /// Length of the result of each lore call.
     results: HashMap<String, u64>,
+    first: Option<DateTime<Utc>>,
     last: Option<DateTime<Utc>>,
+    /// When a brief was first asked for, and when a file was first edited.
+    first_brief: Option<DateTime<Utc>>,
+    first_edit: Option<DateTime<Utc>>,
+}
+
+/// The earlier of two moments, `None` only when both are.
+fn earlier(a: Option<DateTime<Utc>>, b: Option<DateTime<Utc>>) -> Option<DateTime<Utc>> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (x, y) => x.or(y),
+    }
 }
 
 impl Tally {
@@ -164,6 +204,14 @@ impl Tally {
         self.tools.extend(other.tools.iter().map(|(k, v)| (k.clone(), *v)));
         self.results.extend(other.results.iter().map(|(k, v)| (k.clone(), *v)));
         self.last = self.last.max(other.last);
+        self.first = earlier(self.first, other.first);
+        self.first_brief = earlier(self.first_brief, other.first_brief);
+        self.first_edit = earlier(self.first_edit, other.first_edit);
+    }
+
+    /// A brief asked for strictly before the first edit: in the same turn its answer came too late.
+    fn briefed_first(&self) -> bool {
+        matches!((self.first_brief, self.first_edit), (Some(b), Some(e)) if b < e)
     }
 
     fn uses_lore(&self) -> bool {
@@ -223,27 +271,52 @@ fn classify(name: &str, input: &Value) -> Tool {
 
 /// Does any step of a shell command run the `lore` binary?
 fn calls_lore(command: &str) -> bool {
+    !lore_commands(command).is_empty()
+}
+
+/// The lore subcommand of every step of a shell command that runs the `lore` binary; `""` when the
+/// step only shows flags.
+fn lore_commands(command: &str) -> Vec<&str> {
     let mut steps = vec![command];
     for sep in ["\n", "&&", "||", ";", "|"] {
         steps = steps.iter().flat_map(|s| s.split(sep)).collect();
     }
-    steps.iter().any(|step| {
-        let mut words = step
-            .split_whitespace()
-            .map(|w| w.trim_matches(|c| matches!(c, '"' | '\'' | '(' | ')' | '{' | '}')))
-            .filter(|w| !w.is_empty() && *w != "&")
-            .skip_while(|w| w.contains('=') || matches!(*w, "sudo" | "env" | "command" | "time" | "timeout"));
-        let Some(program) = words.next() else { return false };
-        let base = program.rsplit(['/', '\\']).next().unwrap_or(program);
-        if !base.strip_suffix(".exe").unwrap_or(base).eq_ignore_ascii_case("lore") {
-            return false;
-        }
-        match words.next() {
-            Some(flag) if flag.starts_with('-') => true,
-            Some(word) => CLI_COMMANDS.contains(&word),
-            None => false,
-        }
-    })
+    steps
+        .iter()
+        .filter_map(|step| {
+            let mut words = step
+                .split_whitespace()
+                .map(|w| w.trim_matches(|c| matches!(c, '"' | '\'' | '(' | ')' | '{' | '}')))
+                .filter(|w| !w.is_empty() && *w != "&")
+                .skip_while(|w| w.contains('=') || matches!(*w, "sudo" | "env" | "command" | "time" | "timeout"));
+            let program = words.next()?;
+            let base = program.rsplit(['/', '\\']).next().unwrap_or(program);
+            if !base.strip_suffix(".exe").unwrap_or(base).eq_ignore_ascii_case("lore") {
+                return None;
+            }
+            match words.next()? {
+                // `lore -p demo brief`: the command comes after the global flags.
+                flag if flag.starts_with('-') => Some(words.find(|w| CLI_COMMANDS.contains(w)).unwrap_or("")),
+                word => CLI_COMMANDS.contains(&word).then_some(word),
+            }
+        })
+        .collect()
+}
+
+/// Does this tool call ask lore for a brief of the task: `lore tell`, `lore brief` or `lore_brief`?
+fn asks_brief(name: &str, input: &Value) -> bool {
+    match name {
+        "Bash" | "PowerShell" => input
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|c| lore_commands(c).iter().any(|w| matches!(*w, "tell" | "brief"))),
+        _ => name.starts_with("mcp__") && name.rsplit("__").next() == Some("lore_brief"),
+    }
+}
+
+/// Tools that change a file.
+fn edits_file(name: &str) -> bool {
+    matches!(name, "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
 }
 
 fn result_chars(content: &Value) -> u64 {
@@ -263,6 +336,8 @@ fn read_transcript(path: &Path, dir: &str, bad_lines: &mut usize) -> Result<Thre
         Thread { session: stem.clone(), cwd: None, dir: dir.to_string(), subagent, tally: Tally::default() };
     let mut named = false;
     let mut anonymous = 0usize;
+    // The time of the record being read; one without a timestamp keeps the previous one.
+    let mut now: Option<DateTime<Utc>> = None;
     for line in std::io::BufReader::new(std::fs::File::open(path)?).split(b'\n') {
         let line = line?;
         // Most of the volume is records with no usage and no tool calls; don't parse those.
@@ -287,7 +362,9 @@ fn read_transcript(path: &Path, dir: &str, bad_lines: &mut usize) -> Result<Thre
             thread.cwd = record.cwd;
         }
         if let Some(at) = record.timestamp.and_then(|t| DateTime::parse_from_rfc3339(&t).ok()) {
-            thread.tally.last = thread.tally.last.max(Some(at.with_timezone(&Utc)));
+            now = Some(at.with_timezone(&Utc));
+            thread.tally.last = thread.tally.last.max(now);
+            thread.tally.first = earlier(thread.tally.first, now);
         }
         let Some(message) = record.message else { continue };
         if let Some(usage) = &message.usage {
@@ -301,7 +378,13 @@ fn read_transcript(path: &Path, dir: &str, bad_lines: &mut usize) -> Result<Thre
             match block.get("type").and_then(Value::as_str) {
                 Some("tool_use") => {
                     let name = block.get("name").and_then(Value::as_str).unwrap_or("");
-                    let tool = classify(name, block.get("input").unwrap_or(&Value::Null));
+                    let input = block.get("input").unwrap_or(&Value::Null);
+                    let tool = classify(name, input);
+                    if edits_file(name) {
+                        thread.tally.first_edit = earlier(thread.tally.first_edit, now);
+                    } else if asks_brief(name, input) {
+                        thread.tally.first_brief = earlier(thread.tally.first_brief, now);
+                    }
                     let id = block.get("id").and_then(Value::as_str).map(String::from).unwrap_or_else(|| {
                         anonymous += 1;
                         format!("{stem}#{anonymous}")
@@ -335,7 +418,8 @@ fn norm(path: &str) -> String {
 
 /// `C:\Users\me` → `c--users-me`: how a cwd is spelled as a directory under `projects/`.
 fn encode_dir(normed: &str) -> String {
-    normed.chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect::<String>().to_lowercase()
+    // Claude Code keeps ASCII letters and digits only: `Рабочий стол` becomes twelve dashes.
+    normed.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>().to_lowercase()
 }
 
 fn is_inside(cwd: &str, checkout: &str) -> bool {
@@ -519,6 +603,8 @@ pub fn report(ws: &Workspace, home: &Path, days: Option<u32>, now: DateTime<Utc>
         share_of_new_input_pct: (new_input > 0).then(|| tokens as f64 / new_input as f64 * 100.0),
     };
 
+    out.discipline = discipline(&kept, now);
+
     out.caveats = vec![
         "Группы не рандомизированы: lore вызывали в других задачах, не в тех же самых. Разница между группами — наблюдение, а не эффект lore.".into(),
         "Токены на сессию сильно зависят от длины и сложности задачи; сравнивать стоит медианы, среднее тянут единичные длинные сессии.".into(),
@@ -527,6 +613,52 @@ pub fn report(ws: &Workspace, home: &Path, days: Option<u32>, now: DateTime<Utc>
         format!("Взвешенный ввод = input + {WEIGHT_WRITE_5M}×запись в кэш (5 мин) + {WEIGHT_WRITE_1H}×запись (1 ч) + {WEIGHT_READ}×чтение из кэша. Токены lore — оценка: символы / {CHARS_PER_TOKEN}, без повторных чтений из кэша на следующих ходах."),
     ];
     Ok(out)
+}
+
+fn discipline(sessions: &[&Tally], now: DateTime<Utc>) -> Discipline {
+    let mut out = Discipline {
+        caveats: vec![
+            "Brief считается запрошенным, если агент сам вызвал `lore tell`, `lore brief` или MCP-инструмент `lore_brief` раньше первой правки файла (Edit, Write, MultiEdit, NotebookEdit). Вызов в том же ходу, что и правка, не засчитывается.".into(),
+            "Контекст, подложенный hook-ом, CLAUDE.md или вставленный вручную, в транскрипте вызовом не выглядит: такая сессия здесь считается «без brief».".into(),
+            "Правки через shell (sed, git apply) правкой не считаются; сессии без правок файлов в долю «brief до правки» не входят.".into(),
+        ],
+        ..Default::default()
+    };
+    let mut weeks: HashMap<NaiveDate, DisciplineWeek> = HashMap::new();
+    for t in sessions {
+        let (lore, edited, briefed) = (t.uses_lore(), t.first_edit.is_some(), t.briefed_first());
+        out.sessions += 1;
+        out.with_lore += usize::from(lore);
+        out.edited += usize::from(edited);
+        out.briefed_first += usize::from(briefed);
+        let Some(week) = t.first.map(week_start) else { continue };
+        let w = weeks.entry(week).or_insert(DisciplineWeek {
+            week,
+            sessions: 0,
+            with_lore: 0,
+            edited: 0,
+            briefed_first: 0,
+        });
+        w.sessions += 1;
+        w.with_lore += usize::from(lore);
+        w.edited += usize::from(edited);
+        w.briefed_first += usize::from(briefed);
+    }
+    if let Some(first) = sessions.iter().filter_map(|t| t.first).min() {
+        out.weeks = weeks_between(first, now)
+            .into_iter()
+            .map(|week| {
+                weeks.remove(&week).unwrap_or(DisciplineWeek {
+                    week,
+                    sessions: 0,
+                    with_lore: 0,
+                    edited: 0,
+                    briefed_first: 0,
+                })
+            })
+            .collect();
+    }
+    out
 }
 
 fn thousands(n: f64) -> String {
@@ -589,6 +721,17 @@ pub fn render(r: &UsageReport) -> String {
         thousands(o.tokens_per_session_est),
         o.share_of_new_input_pct.map(|p| format!(", {p:.2}% нового ввода этих сессий")).unwrap_or_default()
     );
+    let d = &r.discipline;
+    let share = |n: usize, of: usize| match of {
+        0 => "нет данных".to_string(),
+        _ => format!("{n} из {of} ({:.0}%)", n as f64 / of as f64 * 100.0),
+    };
+    let _ = writeln!(
+        out,
+        "Дисциплина агента: brief до первой правки — {}; хоть один вызов lore — {}\n",
+        share(d.briefed_first, d.edited),
+        share(d.with_lore, d.sessions)
+    );
     out.push_str("Важно:\n");
     for c in &r.caveats {
         let _ = writeln!(out, "- {c}");
@@ -622,6 +765,67 @@ mod tests {
                     "content": [{"type": "tool_use", "id": tool_id, "name": name, "input": tool_input}]}}));
         }
         out
+    }
+
+    /// One assistant turn at a given time with one tool call.
+    fn turn(session: &str, cwd: &str, at: &str, id: &str, name: &str, input: Value) -> String {
+        line(json!({"type": "assistant", "sessionId": session, "cwd": cwd, "timestamp": at,
+            "message": {"id": format!("m-{id}"), "usage": {"input_tokens": 1, "output_tokens": 1},
+                "content": [{"type": "tool_use", "id": id, "name": name, "input": input}]}}))
+    }
+
+    #[test]
+    fn discipline_counts_a_brief_only_before_the_first_edit() {
+        let (_tmp, ws, home) = fixture();
+        let c = cwd(&ws);
+        let edit = json!({"file_path": "a.ts"});
+        let bash = |cmd: &str| json!({ "command": cmd });
+        // Brief, then edit.
+        let good = turn("good", &c, "2026-10-05T10:00:00Z", "g1", "Bash", bash("lore -p demo tell --for task"))
+            + &turn("good", &c, "2026-10-05T10:01:00Z", "g2", "Edit", edit.clone());
+        write_session(&home, &ws, "good.jsonl", &good);
+        // Edit first, the brief comes after; logging at the end still makes it a lore session.
+        let late = turn("late", &c, "2026-10-06T10:00:00Z", "l1", "Write", edit.clone())
+            + &turn("late", &c, "2026-10-06T10:05:00Z", "l2", "mcp__lore__lore_brief", json!({}))
+            + &turn("late", &c, "2026-10-06T10:06:00Z", "l3", "Bash", bash("lore log --kind fix"));
+        write_session(&home, &ws, "late.jsonl", &late);
+        // The brief was asked by the main thread, the edit made by its subagent afterwards.
+        write_session(
+            &home,
+            &ws,
+            "sub.jsonl",
+            &turn("sub", &c, "2026-10-14T09:00:00Z", "s1", "mcp__lore__lore_brief", json!({})),
+        );
+        write_session(
+            &home,
+            &ws,
+            "sub/subagents/agent-1.jsonl",
+            &turn("sub", &c, "2026-10-14T09:10:00Z", "s2", "MultiEdit", edit.clone()),
+        );
+        // Lore without a brief (a search is not one), then an edit.
+        let search = turn("search", &c, "2026-10-15T09:00:00Z", "q1", "Bash", bash("lore search fees"))
+            + &turn("search", &c, "2026-10-15T09:01:00Z", "q2", "Edit", edit.clone());
+        write_session(&home, &ws, "search.jsonl", &search);
+        // Brief and edit in one turn: the answer could not be read before editing.
+        let same = turn("same", &c, "2026-10-15T12:00:00Z", "x1", "Bash", bash("lore brief"))
+            + &turn("same", &c, "2026-10-15T12:00:00Z", "x2", "Edit", edit);
+        write_session(&home, &ws, "same.jsonl", &same);
+        // No edits at all: outside the base of the share.
+        write_session(&home, &ws, "read.jsonl", &turn("read", &c, "2026-10-16T09:00:00Z", "r1", "Read", json!({})));
+
+        let d = report(&ws, &home, None, now()).unwrap().discipline;
+        assert_eq!((d.sessions, d.with_lore, d.edited, d.briefed_first), (6, 5, 5, 2));
+        let weeks: Vec<(String, usize, usize, usize, usize)> =
+            d.weeks.iter().map(|w| (w.week.to_string(), w.sessions, w.with_lore, w.edited, w.briefed_first)).collect();
+        assert_eq!(
+            weeks,
+            vec![
+                ("2026-10-05".into(), 2, 2, 2, 1),
+                ("2026-10-12".into(), 4, 3, 3, 1),
+                ("2026-10-19".into(), 0, 0, 0, 0)
+            ]
+        );
+        assert!(render(&report(&ws, &home, None, now()).unwrap()).contains("brief до первой правки — 2 из 5 (40%)"));
     }
 
     fn result(session: &str, id: &str, text: &str) -> String {
@@ -676,6 +880,11 @@ mod tests {
         ] {
             assert!(!calls_lore(c), "{c}");
         }
+        assert_eq!(lore_commands("cd x && lore -p demo tell --for 'a; b' | head"), vec!["tell"]);
+        assert!(asks_brief("Bash", &json!({"command": "lore brief -m back/fee"})));
+        assert!(!asks_brief("Bash", &json!({"command": "lore log --title 'brief'"})));
+        assert!(asks_brief("mcp__lore__lore_brief", &Value::Null));
+        assert!(!asks_brief("mcp__lore__lore_search", &Value::Null));
         assert_eq!(classify("mcp__lore__lore_brief", &Value::Null), Tool::Lore);
         assert_eq!(classify("Skill", &json!({"skill": "lore"})), Tool::Lore);
         assert_eq!(classify("Skill", &json!({"skill": "folklore-writer"})), Tool::Other);
@@ -805,6 +1014,7 @@ mod tests {
     #[test]
     fn encodes_cwds_like_the_project_directories() {
         assert_eq!(encode_dir(&"C:/Users/LOQ/a_b.c".to_lowercase()), "c--users-loq-a-b-c");
+        assert_eq!(encode_dir("/home/me/Рабочий стол/app"), "-home-me--------------app");
         assert!(is_inside("/a/b/c", "/a/b"));
         assert!(!is_inside("/a/bc", "/a/b"));
     }
