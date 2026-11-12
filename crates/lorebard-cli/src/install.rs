@@ -104,6 +104,10 @@ you know the module better at that moment than any later reader will.
 ## 5. Finish
 
 `lore sync` commits and pushes the context repo so other machines get it.
+
+If the project turned on sync after every entry (`lore sync --on-log on`), `lore log` and
+`lore_log_change` do this themselves and say so ("auto-sync: ..."). When they report
+"auto-sync failed", the entry is still saved — tell the user, and run `lore sync` later.
 "#;
 
 const CODEX_START: &str = "<!-- lore:start -->";

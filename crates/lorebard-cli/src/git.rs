@@ -36,27 +36,69 @@ pub fn remote_url(dir: &Path) -> Option<String> {
 
 /// Commit everything, then pull --rebase and push when a remote exists.
 pub fn sync(dir: &Path, message: &str) -> Result<()> {
+    let mut done = vec![];
+    let result = sync_steps(dir, message, false, &mut done);
+    for line in done {
+        println!("{line}");
+    }
+    result
+}
+
+/// [`sync`] for when nobody is at the terminal (after `lore log`, inside the MCP server): git
+/// never prompts, a failed rebase is aborted and nothing is printed. `Ok` is what was done.
+pub fn sync_quiet(dir: &Path, message: &str) -> Result<String> {
+    let mut done = vec![];
+    sync_steps(dir, message, true, &mut done)?;
+    Ok(done.join("; "))
+}
+
+/// The steps of a sync; `done` gets a line for each finished one, also when a later step fails.
+fn sync_steps(dir: &Path, message: &str, quiet: bool, done: &mut Vec<String>) -> Result<()> {
+    let step = |args: &[&str]| -> Result<String> {
+        if quiet {
+            crate::autosync::git(dir, args).map_err(|e| anyhow::anyhow!("git {} failed: {e}", args.join(" ")))
+        } else {
+            run(dir, args)
+        }
+    };
     if !is_repo(dir) {
         bail!("{} is not a git repository — run `git init` and add a remote", dir.display());
     }
-    run(dir, &["add", "-A"])?;
-    if !run(dir, &["status", "--porcelain"])?.is_empty() {
-        run(dir, &["commit", "-q", "-m", message])?;
-        println!("committed: {message}");
+    step(&["add", "-A"])?;
+    if !step(&["status", "--porcelain"])?.is_empty() {
+        step(&["commit", "-q", "-m", message])?;
+        done.push(format!("committed: {message}"));
     } else {
-        println!("nothing to commit");
+        done.push("nothing to commit".into());
     }
     if remote_url(dir).is_none() {
-        println!("no `origin` remote — skipped pull/push");
+        done.push("no `origin` remote — skipped pull/push".into());
         return Ok(());
     }
     let has_upstream = git(dir, &["rev-parse", "--abbrev-ref", "@{u}"])?.status.success();
-    if has_upstream {
-        run(dir, &["pull", "--rebase", "-q"])?;
-        run(dir, &["push", "-q"])?;
+    if !has_upstream {
+        step(&["push", "-q", "-u", "origin", "HEAD"])?;
+    } else if quiet {
+        if let Some((false, why)) = crate::autosync::pull(dir) {
+            bail!("pull failed: {why}");
+        }
+        step(&["push", "-q"])?;
     } else {
-        run(dir, &["push", "-q", "-u", "origin", "HEAD"])?;
+        step(&["pull", "--rebase", "-q"])?;
+        step(&["push", "-q"])?;
     }
-    println!("synced with origin");
+    done.push("synced with origin".into());
     Ok(())
+}
+
+/// Shares a freshly recorded entry when the project asks for it (`[sync] on_log`). `None` when
+/// that is off. A failure is reported, never returned: the entry is on disk either way.
+pub fn sync_after_log(ws: &lorebard_core::Workspace, entry_id: &str) -> Option<String> {
+    if !ws.sync_on_log() {
+        return None;
+    }
+    Some(match sync_quiet(&ws.root, &format!("lore: log {entry_id}")) {
+        Ok(done) => format!("auto-sync: {done}"),
+        Err(e) => format!("auto-sync failed — the entry is saved locally, share it later with `lore sync`: {e:#}"),
+    })
 }

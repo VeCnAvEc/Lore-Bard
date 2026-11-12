@@ -93,6 +93,7 @@ Id модуля — `<repo>/<name>` (например `back/auth`, `front/pages/
 | `lore serve [--port 7420] [--open] [--all] [--sync <мин>]` | web UI; `--all` — все проекты из реестра, `--sync` — авто-`git pull` раз в N минут (никогда не коммитит и не пушит) |
 | `lore mcp` | MCP-сервер по stdio |
 | `lore sync [-m msg]` | commit + pull --rebase + push context-репы |
+| `lore sync --on-log on\|off [--local]` | авто-синк после записи: при `on` каждая запись (`lore log`, MCP `lore_log_change`) сразу коммитит и пушит context-репу. По умолчанию выключено. Настройка лежит в `lore.toml` (`[sync] on_log = true`, для всех машин проекта); `--local` пишет её в `.lore/local.toml` только для этой машины и перекрывает `lore.toml`. Неудачный push не роняет команду: запись остаётся (закоммиченной локально), причина печатается, поделиться можно позже через `lore sync` |
 | `lore ingest [repo] [--since дата_или_sha] [--dry-run]` | новые коммиты code-реп → черновики записей (`draft,ingested`); маркер в `.lore-state/ingest.toml` (коммитится) |
 | `lore stale [--json]` | модули, чей код менялся после обновления их doc (`updated:` во frontmatter) |
 | `lore refresh [модуль] [-n 3]` | для устаревших модулей печатает текущий doc, коммиты и ограниченный diff с даты `updated` и инструкцию агенту: предложить правку и записать её через `lore module set` только после согласия человека; сам lore ничего не пишет и не вызывает LLM или сеть |

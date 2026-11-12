@@ -265,7 +265,9 @@ fn call_tool(name: &str, args: &Value, project: Option<&str>) -> Result<String> 
                 new.author = context::git_user(&ws.root);
             }
             let e = ws.add_entry(new)?;
-            Ok(format!("Recorded {} ({}). Run `lore sync` to share it.", e.file, e.meta.id))
+            let shared = crate::git::sync_after_log(&ws, &e.meta.id);
+            let shared = shared.unwrap_or_else(|| "Run `lore sync` to share it.".into());
+            Ok(format!("Recorded {} ({}). {shared}", e.file, e.meta.id))
         }
         "lore_upsert_module" => {
             let patch: ModulePatch = serde_json::from_value(args.clone()).context("invalid arguments")?;

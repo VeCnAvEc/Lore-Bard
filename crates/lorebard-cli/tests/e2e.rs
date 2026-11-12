@@ -1023,3 +1023,69 @@ export class UsersController {
     let out = env.ok(&["-p", "demo", "api", "--unused"]);
     assert!(out.contains("not computed: mobile") && !out.contains("DELETE"), "{out}");
 }
+
+#[test]
+fn log_syncs_the_context_repo_when_asked_to() {
+    let env = Env::new();
+    env.project();
+    let ctx = env.path("demo-context");
+    let origin = env.path("origin.git");
+    let sh = |dir: &Path, args: &[&str]| -> String {
+        let out = Command::new("git").args(args).current_dir(dir).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    sh(env.tmp.path(), &["init", "-q", "--bare", origin.to_str().unwrap()]);
+    for args in [["config", "user.name", "T"], ["config", "user.email", "t@example.com"]] {
+        sh(&ctx, &args);
+    }
+    sh(&ctx, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    let log = |title: &str| env.ok(&["-p", "demo", "log", "--kind", "note", "--title", title]);
+    let pushed = || sh(&origin, &["log", "--format=%s", "--all"]);
+    let dirty = || !sh(&ctx, &["status", "--porcelain"]).is_empty();
+
+    // Off by default: the entry stays uncommitted until `lore sync`.
+    let out = log("First");
+    assert!(out.contains("recorded log/") && !out.contains("auto-sync"), "{out}");
+    assert!(dirty());
+
+    assert!(env.ok(&["-p", "demo", "sync", "--on-log", "on"]).contains("is on for the project"));
+    assert!(std::fs::read_to_string(ctx.join("lore.toml")).unwrap().contains("[sync]\non_log = true"));
+    let out = log("Second");
+    assert!(out.contains("auto-sync: committed: lore: log ") && out.contains("synced with origin"), "{out}");
+    assert!(!dirty(), "everything is committed");
+    assert!(pushed().contains("lore: log "), "and pushed: {}", pushed());
+    // The next one goes through the upstream the first push set.
+    assert!(log("Third").contains("synced with origin"));
+    assert_eq!(pushed().lines().count(), 2);
+
+    // A push that fails does not fail the command or lose the entry.
+    sh(&ctx, &["remote", "set-url", "origin", env.path("gone.git").to_str().unwrap()]);
+    let out = log("Fourth");
+    assert!(out.contains("recorded log/") && out.contains("auto-sync failed"), "{out}");
+    assert!(out.contains("lore sync"), "says how to share it later: {out}");
+    assert!(env.ok(&["-p", "demo", "changes"]).contains("Fourth"));
+    assert!(!dirty(), "it is committed locally");
+    assert_eq!(pushed().lines().count(), 2);
+
+    // The MCP tool does the same, and its stdout stays valid JSON-RPC.
+    let call = |id: u32, title: &str| {
+        let args = json!({"title": title, "kind": "note", "request": "r", "reason": "y", "changes": "c"});
+        json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "lore_log_change", "arguments": args}})
+    };
+    let failed = mcp(&env, &[call(1, "Fifth")]);
+    assert!(text(&failed[0]).contains("Recorded log/") && text(&failed[0]).contains("auto-sync failed"), "{failed:?}");
+    assert!(failed[0]["result"]["isError"].is_null(), "the entry was recorded: {failed:?}");
+    sh(&ctx, &["remote", "set-url", "origin", origin.to_str().unwrap()]);
+    let ok = mcp(&env, &[call(2, "Sixth")]);
+    assert!(text(&ok[0]).contains("synced with origin"), "{ok:?}");
+    assert_eq!(pushed().lines().count(), 5, "the push brought the earlier local commits along");
+
+    // This machine can opt out of what the project asks for.
+    let out = env.ok(&["-p", "demo", "sync", "--on-log", "off", "--local"]);
+    assert!(out.contains("is off for this machine"), "{out}");
+    assert!(!log("Seventh").contains("auto-sync") && dirty());
+    let out = env.ok(&["-p", "demo", "sync", "--on-log", "on"]);
+    assert!(out.contains("local.toml on this machine says otherwise"), "{out}");
+    env.fails(&["-p", "demo", "sync", "--local"]);
+}

@@ -133,6 +133,12 @@ enum Cmd {
     Sync {
         #[arg(short, long)]
         message: Option<String>,
+        /// Instead of syncing: turn the sync after every `lore log` / `lore_log_change` on or off
+        #[arg(long, value_name = "on|off", conflicts_with = "message")]
+        on_log: Option<OnOff>,
+        /// With --on-log: only for this machine (`.lore/local.toml`), overriding `lore.toml`
+        #[arg(long, requires = "on_log")]
+        local: bool,
     },
     /// Install agent integrations (Claude Code skill, Codex AGENTS.md, Claude Code hooks)
     Install {
@@ -240,6 +246,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: HookCmd,
     },
+}
+
+#[derive(Clone, Copy, PartialEq, clap::ValueEnum)]
+enum OnOff {
+    On,
+    Off,
 }
 
 #[derive(Subcommand)]
@@ -472,7 +484,17 @@ fn run(cli: Cli) -> Result<()> {
             tokio::runtime::Runtime::new()?.block_on(serve::run(projects, port, open, sync))
         }
         Cmd::Mcp => mcp::run(cli.project),
-        Cmd::Sync { message } => {
+        Cmd::Sync { on_log: Some(on_log), local, .. } => {
+            let mut ws = context::open(project)?;
+            ws.set_sync_on_log(on_log == OnOff::On, local)?;
+            let scope = if local { "this machine (.lore/local.toml)" } else { "the project (lore.toml)" };
+            println!("sync after `lore log` is {} for {scope}", if on_log == OnOff::On { "on" } else { "off" });
+            if ws.sync_on_log() != (on_log == OnOff::On) {
+                println!("note: .lore/local.toml on this machine says otherwise and wins here");
+            }
+            Ok(())
+        }
+        Cmd::Sync { message, .. } => {
             let ws = context::open(project)?;
             let msg =
                 message.unwrap_or_else(|| format!("lore: sync {}", chrono::Local::now().format("%Y-%m-%d %H:%M")));
@@ -725,6 +747,9 @@ fn log(project: Option<&str>, a: LogArgs) -> Result<()> {
         body,
     })?;
     println!("recorded {} ({})", entry.file, entry.meta.id);
+    if let Some(report) = git::sync_after_log(&ws, &entry.meta.id) {
+        println!("{report}");
+    }
     if !unknown.is_empty() {
         println!(
             "note: no docs yet for {} — create with `lore module set <id> --summary ...`",

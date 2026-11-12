@@ -42,7 +42,7 @@ pub struct Syncer {
 }
 
 /// Git without prompts: offline or missing credentials must fail fast, not hang the server.
-fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new("git");
     cmd.args(args).current_dir(dir).env("GIT_TERMINAL_PROMPT", "0");
     let custom_ssh = std::env::var_os("GIT_SSH_COMMAND").is_some()
@@ -126,7 +126,7 @@ impl Syncer {
 }
 
 /// `None` when there is nothing to pull from (not a repo / no remote).
-fn pull(dir: &Path) -> Option<(bool, String)> {
+pub(crate) fn pull(dir: &Path) -> Option<(bool, String)> {
     if !git::is_repo(dir) || git::remote_url(dir).is_none() {
         return None;
     }

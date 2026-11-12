@@ -130,6 +130,7 @@ impl Workspace {
         let manifest = Manifest {
             project: ProjectInfo { name: name.to_string(), description: description.to_string() },
             repos: vec![],
+            sync: Default::default(),
         };
         let ws = Self { root: dunce::canonicalize(root)?, manifest, local: LocalConfig::default() };
         for d in ["modules", "log", "decisions"] {
@@ -157,6 +158,23 @@ impl Workspace {
         std::fs::create_dir_all(path.parent().unwrap())?;
         std::fs::write(path, toml::to_string_pretty(&self.local)?)?;
         Ok(())
+    }
+
+    /// Whether a recorded entry is committed and pushed right away: `[sync] on_log` of
+    /// `.lore/local.toml` if set, else of `lore.toml`. Off by default.
+    pub fn sync_on_log(&self) -> bool {
+        self.local.sync.on_log.unwrap_or(self.manifest.sync.on_log)
+    }
+
+    /// Turns sync-on-log on or off: for the project (`lore.toml`) or for this machine only.
+    pub fn set_sync_on_log(&mut self, on: bool, local: bool) -> Result<()> {
+        if local {
+            self.local.sync.on_log = Some(on);
+            self.save_local()
+        } else {
+            self.manifest.sync.on_log = on;
+            self.save_manifest()
+        }
     }
 
     // ---- repos ----------------------------------------------------------
