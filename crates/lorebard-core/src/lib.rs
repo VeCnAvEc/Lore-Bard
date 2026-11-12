@@ -16,6 +16,7 @@ pub mod impact;
 pub mod imports;
 pub mod ingest;
 pub mod model;
+pub mod push;
 pub mod refresh;
 pub mod registry;
 pub mod scan;

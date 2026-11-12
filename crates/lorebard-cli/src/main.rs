@@ -9,6 +9,7 @@ mod maint;
 mod mcp;
 mod risk_cmd;
 mod serve;
+mod session;
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
@@ -139,7 +140,7 @@ enum Cmd {
         claude: bool,
         #[arg(long)]
         codex: bool,
-        /// Add the lore Stop and SessionStart hooks to Claude Code settings.json
+        /// Add the lore hooks (Stop, SessionStart, UserPromptSubmit) to Claude Code settings.json
         #[arg(long)]
         hooks: bool,
         /// Claude Code config dir (default: ~/.claude)
@@ -247,6 +248,8 @@ enum HookCmd {
     Stop,
     /// SessionStart hook: give the session a small map of the project
     SessionStart,
+    /// UserPromptSubmit hook: a short brief for the modules the prompt matches
+    UserPrompt,
 }
 
 #[derive(Subcommand)]
@@ -488,6 +491,7 @@ fn run(cli: Cli) -> Result<()> {
             match cmd {
                 HookCmd::Stop => hook::stop(project),
                 HookCmd::SessionStart => hook::session_start(project),
+                HookCmd::UserPrompt => hook::user_prompt(project),
             }
             Ok(())
         }
@@ -497,7 +501,8 @@ fn run(cli: Cli) -> Result<()> {
             if hooks {
                 let (path, changed) = install::hooks(&claude_dir)?;
                 println!(
-                    "Claude Code hooks (Stop, SessionStart) → {} ({})",
+                    "Claude Code hooks ({}) → {} ({})",
+                    install::HOOKS.iter().map(|h| h.event).collect::<Vec<_>>().join(", "),
                     path.display(),
                     if changed { "added" } else { "already present" }
                 );

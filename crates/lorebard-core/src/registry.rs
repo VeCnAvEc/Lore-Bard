@@ -19,13 +19,17 @@ pub struct Registry {
     pub projects: Vec<ProjectRef>,
 }
 
-/// `$LORE_HOME/registry.toml`, by default `~/.lore/registry.toml`.
-fn registry_path() -> Result<PathBuf> {
+/// Machine-local lore directory: `$LORE_HOME`, by default `~/.lore`. Holds the registry and
+/// the per-session state of the hooks — nothing that belongs in a context repo.
+pub fn home_dir() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("LORE_HOME").filter(|d| !d.is_empty()) {
-        return Ok(PathBuf::from(dir).join("registry.toml"));
+        return Ok(PathBuf::from(dir));
     }
-    let home = dirs::home_dir().context("cannot determine home directory")?;
-    Ok(home.join(".lore").join("registry.toml"))
+    Ok(dirs::home_dir().context("cannot determine home directory")?.join(".lore"))
+}
+
+fn registry_path() -> Result<PathBuf> {
+    Ok(home_dir()?.join("registry.toml"))
 }
 
 impl Registry {

@@ -547,6 +547,78 @@ fn install_hooks_uses_the_given_dir() {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
     assert_eq!(v["hooks"]["SessionStart"][0]["hooks"][0]["command"], "lore hook session-start");
     assert_eq!(v["hooks"]["Stop"][0]["hooks"][0]["command"], "lore hook stop");
+    assert_eq!(v["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"], "lore hook user-prompt");
+}
+
+/// Runs `lore hook <name>` with `input` on stdin, from a directory that belongs to no project.
+fn run_hook(env: &Env, name: &str, input: &Value) -> Output {
+    let unrelated = env.path("unrelated");
+    std::fs::create_dir_all(&unrelated).unwrap();
+    let mut child = env
+        .cmd(&unrelated, &["hook", name])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// The context a hook added; empty when it stayed silent. A hook always exits 0.
+fn hook_context(env: &Env, name: &str, event: &str, input: &Value) -> String {
+    let out = stdout(run_hook(env, name, input));
+    if out.trim().is_empty() {
+        return String::new();
+    }
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["hookSpecificOutput"]["hookEventName"], event);
+    v["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn user_prompt_hook_briefs_once_per_session() {
+    let env = Env::new();
+    let back = linked_project(&env);
+    env.ok(&["-p", "demo", "module", "set", "back/api", "--summary", "HTTP endpoints for invoices and refunds"]);
+    env.ok(&["-p", "demo", "module", "set", "back/core", "--summary", "Ledger arithmetic and currency rounding"]);
+    let ask = |session: &str, prompt: &str| {
+        let input =
+            json!({"session_id": session, "cwd": back, "hook_event_name": "UserPromptSubmit", "prompt": prompt});
+        hook_context(&env, "user-prompt", "UserPromptSubmit", &input)
+    };
+    let prompt = "The refunds endpoint returns 500 for old invoices, please fix it";
+    let text = ask("s-1", prompt);
+    assert!(text.contains("`back/api`") && text.contains("HTTP endpoints for invoices"), "{text}");
+    assert!(!text.contains("`back/core` **"), "only what matched:\n{text}");
+    assert!(lorebard_core::focus::estimate_tokens(&text) <= 700, "{text}");
+    assert!(env.path("lore-home/sessions/s-1.json").is_file(), "state lives in LORE_HOME");
+    assert!(!env.path("demo-context/.lore/sessions").exists() && !env.path("demo-context/sessions").exists());
+
+    assert_eq!(ask("s-1", prompt), "", "not repeated in the same session");
+    assert!(ask("s-1", "Currency rounding in the ledger is off by a cent").contains("`back/core`"));
+    assert!(ask("s-2", prompt).contains("`back/api`"), "another session gets it again");
+    // A subagent has a context of its own.
+    let sub = json!({"session_id": "s-1", "agent_id": "agent-9", "cwd": back, "prompt": prompt});
+    assert!(hook_context(&env, "user-prompt", "UserPromptSubmit", &sub).contains("`back/api`"));
+    // After a compaction the main conversation may be told again.
+    run_hook(&env, "session-start", &json!({"session_id": "s-1", "cwd": back, "source": "compact"}));
+    assert!(ask("s-1", prompt).contains("`back/api`"));
+
+    for quiet in ["ok", "/clear", "continue please", "Bump the helm chart and the grafana dashboards"] {
+        assert_eq!(ask("s-3", quiet), "", "{quiet:?}");
+    }
+    // Nothing usable: no prompt, no project, no JSON — silent success.
+    let unrelated = env.path("unrelated");
+    for input in
+        [json!({"cwd": back}), json!({"cwd": unrelated, "prompt": prompt}), json!("junk"), json!({"prompt": 5})]
+    {
+        let out = run_hook(&env, "user-prompt", &input);
+        assert!(out.status.success() && out.stdout.is_empty(), "{input}: {}", String::from_utf8_lossy(&out.stdout));
+    }
+    // A prompt without a session id still gets a brief; there is just nothing to remember.
+    assert!(hook_context(&env, "user-prompt", "UserPromptSubmit", &json!({"cwd": back, "prompt": prompt}))
+        .contains("`back/api`"));
 }
 
 #[test]

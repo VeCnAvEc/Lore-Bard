@@ -389,11 +389,24 @@ pub struct Scored {
     /// Index into the modules or entries slice the index was built from.
     pub idx: usize,
     pub score: f32,
+    /// How many distinct query terms the document matched.
+    pub matched: usize,
 }
 
 /// A parsed query: for each query term, the vocabulary terms it matches with their weights.
 pub struct Query {
     expansions: Vec<Vec<(usize, f32)>>,
+}
+
+impl Query {
+    /// Number of distinct terms in the query (stopwords and 1-char tokens are not terms).
+    pub fn len(&self) -> usize {
+        self.expansions.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.expansions.is_empty()
+    }
 }
 
 impl Index {
@@ -539,7 +552,7 @@ impl Index {
                     let age_days = (newest - date).num_hours().max(0) as f32 / 24.0;
                     score *= 1.0 + 0.25 * 0.5f32.powf(age_days / 120.0);
                 }
-                Scored { kind: d.kind, idx: d.idx, score }
+                Scored { kind: d.kind, idx: d.idx, score, matched }
             })
             .collect();
         out.sort_by(|a, b| b.score.total_cmp(&a.score));

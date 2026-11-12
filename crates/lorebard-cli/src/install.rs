@@ -30,6 +30,10 @@ and what to do. Don't build on top of a critical or high risk without telling th
 
 MCP: `lore_brief` with `task` / `files`, `lore_which`, `lore_search`, `lore_risks`.
 
+With `lore install --hooks` some of this arrives by itself, as "Lore Bard: ..." context: a project
+map at session start and a short brief of the modules a user prompt matches. It is a starting
+point, shown once per module per session — run `lore tell --for` when the task is larger than that.
+
 If the command says no project is found, ask the user which project this repo belongs to
 (`lore projects`), then `lore repo add <name> --path .` inside the context repo or pass `--project`.
 
@@ -124,36 +128,61 @@ pub fn claude_dir(explicit: Option<&Path>) -> Result<PathBuf> {
     }
 }
 
+/// One hook `lore install --hooks` adds to Claude Code settings.
+pub struct HookSpec {
+    pub event: &'static str,
+    pub command: &'static str,
+    /// What the event is filtered on (tool names for `PreToolUse`); `None` = every occurrence.
+    pub matcher: Option<&'static str>,
+    /// Seconds Claude Code waits for the hook; `None` = its default.
+    pub timeout: Option<u64>,
+}
+
 pub const STOP_HOOK: &str = "lore hook stop";
 pub const SESSION_START_HOOK: &str = "lore hook session-start";
+pub const USER_PROMPT_HOOK: &str = "lore hook user-prompt";
+/// Hooks that only add context get a short timeout: a stuck one must not hold the agent.
+const CONTEXT_TIMEOUT: Option<u64> = Some(15);
 
-/// Adds a command hook for `event` to Claude Code settings unless it is already there.
-/// Returns whether anything changed.
-fn merge_hook(settings: &mut Value, event: &str, command: &str) -> Result<bool> {
+pub const HOOKS: &[HookSpec] = &[
+    HookSpec { event: "Stop", command: STOP_HOOK, matcher: None, timeout: None },
+    // No matcher, so it runs on every session source.
+    HookSpec { event: "SessionStart", command: SESSION_START_HOOK, matcher: None, timeout: None },
+    HookSpec { event: "UserPromptSubmit", command: USER_PROMPT_HOOK, matcher: None, timeout: CONTEXT_TIMEOUT },
+];
+
+/// Adds a command hook to Claude Code settings unless it is already there; an installed hook
+/// whose matcher is out of date gets the current one. Returns whether anything changed.
+pub fn merge_hook(settings: &mut Value, spec: &HookSpec) -> Result<bool> {
+    let event = spec.event;
     let root = settings.as_object_mut().context("settings.json is not a JSON object")?;
     let hooks = root.entry("hooks").or_insert_with(|| json!({}));
     let hooks = hooks.as_object_mut().context("`hooks` is not an object")?;
     let groups = hooks.entry(event).or_insert_with(|| json!([]));
     let groups = groups.as_array_mut().with_context(|| format!("`hooks.{event}` is not an array"))?;
-    let present = groups.iter().any(|group| {
-        group["hooks"]
-            .as_array()
-            .is_some_and(|hs| hs.iter().any(|h| h["command"].as_str().map(str::trim) == Some(command)))
-    });
-    if !present {
-        groups.push(json!({"hooks": [{"type": "command", "command": command}]}));
+    let ours = |h: &Value| h["command"].as_str().map(str::trim) == Some(spec.command);
+    let installed = groups.iter_mut().find(|g| g["hooks"].as_array().is_some_and(|hs| hs.iter().any(ours)));
+    let Some(group) = installed else {
+        let mut hook = json!({"type": "command", "command": spec.command});
+        if let Some(t) = spec.timeout {
+            hook["timeout"] = json!(t);
+        }
+        let mut group = json!({"hooks": [hook]});
+        if let Some(m) = spec.matcher {
+            group = json!({"matcher": m, "hooks": group["hooks"]});
+        }
+        groups.push(group);
+        return Ok(true);
+    };
+    // A group shared with someone else's hook keeps the matcher its owner gave it.
+    let alone = group["hooks"].as_array().is_some_and(|hs| hs.len() == 1);
+    match spec.matcher {
+        Some(m) if alone && group["matcher"].as_str() != Some(m) => {
+            group["matcher"] = json!(m);
+            Ok(true)
+        }
+        _ => Ok(false),
     }
-    Ok(!present)
-}
-
-/// Adds the lore Stop hook to Claude Code settings unless it is already there.
-pub fn merge_stop_hook(settings: &mut Value) -> Result<bool> {
-    merge_hook(settings, "Stop", STOP_HOOK)
-}
-
-/// Adds the lore SessionStart hook; no matcher, so it runs on every session source.
-pub fn merge_session_start_hook(settings: &mut Value) -> Result<bool> {
-    merge_hook(settings, "SessionStart", SESSION_START_HOOK)
 }
 
 /// Installs the lore hooks into `<dir>/settings.json`, keeping everything else intact.
@@ -165,9 +194,10 @@ pub fn hooks(dir: &Path) -> Result<(PathBuf, bool)> {
         }
         _ => json!({}),
     };
-    let stop = merge_stop_hook(&mut settings)?;
-    let session_start = merge_session_start_hook(&mut settings)?;
-    let changed = stop || session_start;
+    let mut changed = false;
+    for spec in HOOKS {
+        changed |= merge_hook(&mut settings, spec)?;
+    }
     if changed {
         std::fs::create_dir_all(dir)?;
         std::fs::write(&path, serde_json::to_string_pretty(&settings)? + "\n")?;
@@ -229,7 +259,8 @@ mod tests {
             v,
             json!({"hooks": {
                 "Stop": [{"hooks": [{"type": "command", "command": STOP_HOOK}]}],
-                "SessionStart": [{"hooks": [{"type": "command", "command": SESSION_START_HOOK}]}]
+                "SessionStart": [{"hooks": [{"type": "command", "command": SESSION_START_HOOK}]}],
+                "UserPromptSubmit": [{"hooks": [{"type": "command", "command": USER_PROMPT_HOOK, "timeout": 15}]}]
             }})
         );
         std::fs::remove_dir_all(&dir).unwrap();
@@ -262,6 +293,30 @@ mod tests {
     #[test]
     fn hooks_refuse_settings_of_the_wrong_shape() {
         let mut bad = json!({"hooks": {"SessionStart": "nope"}});
-        assert!(merge_session_start_hook(&mut bad).is_err());
+        assert!(HOOKS.iter().any(|spec| merge_hook(&mut bad, spec).is_err()));
+    }
+
+    #[test]
+    fn matcher_of_an_installed_hook_follows_the_spec() {
+        let spec = |matcher| HookSpec { event: "PreToolUse", command: "lore hook x", matcher, timeout: Some(5) };
+        let mut v =
+            json!({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "y"}]}]}});
+        assert!(merge_hook(&mut v, &spec(Some("Edit"))).unwrap());
+        let ours = json!({"matcher": "Edit", "hooks": [{"type": "command", "command": "lore hook x", "timeout": 5}]});
+        assert_eq!(v["hooks"]["PreToolUse"][1], ours);
+        assert!(!merge_hook(&mut v, &spec(Some("Edit"))).unwrap(), "idempotent");
+        // An install from an older lore is upgraded in place, not duplicated.
+        assert!(merge_hook(&mut v, &spec(Some("Edit|Write"))).unwrap());
+        let groups = v["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!(
+            (groups.len(), &groups[0]["matcher"], &groups[1]["matcher"]),
+            (2, &json!("Bash"), &json!("Edit|Write"))
+        );
+        // Sharing a group with a foreign hook: its matcher is not ours to change.
+        let mut shared = json!({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": "y"}, {"type": "command", "command": "lore hook x"}]}]}});
+        let before = shared.clone();
+        assert!(!merge_hook(&mut shared, &spec(Some("Edit"))).unwrap());
+        assert_eq!(shared, before);
     }
 }

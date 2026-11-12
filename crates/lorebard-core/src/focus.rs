@@ -253,6 +253,103 @@ fn risk_footer(hidden: usize) -> String {
     s + "Details: `lore risk show <id>`; once fixed: `lore risk set <id> --status fixed`.\n"
 }
 
+/// A module that a task description points at.
+#[derive(Debug, Clone)]
+pub struct TaskModule {
+    /// Index into the modules slice.
+    pub idx: usize,
+    pub score: f32,
+    /// Distinct task terms found in the module's doc or in one log entry about it (the larger).
+    pub matched: usize,
+    /// The task names the module: a task term is a word of its id or title.
+    pub named: bool,
+}
+
+/// What a task description matched: the modules `lore tell --for` focuses on, best first.
+#[derive(Debug, Default)]
+pub struct TaskMatch {
+    /// Distinct terms in the task.
+    pub terms: usize,
+    pub modules: Vec<TaskModule>,
+    /// Modules whose own doc matched well (base modules count only when they are here).
+    direct: HashSet<usize>,
+    scores: HashMap<usize, f32>,
+    /// (entry index, score), best first.
+    entries: Vec<(usize, f32)>,
+}
+
+impl TaskMatch {
+    /// Entries relevant to the task, best first.
+    pub fn entries(&self) -> &[(usize, f32)] {
+        &self.entries
+    }
+}
+
+/// Task-to-modules matching shared by `lore tell --for`, `lore_brief` and the prompt hook:
+/// module docs score directly, entries lend score to the modules they touch.
+pub fn match_task(modules: &[Module], entries: &[Entry], task: &str) -> TaskMatch {
+    let by_id: HashMap<&str, usize> = modules.iter().enumerate().map(|(i, m)| (m.meta.id.as_str(), i)).collect();
+    let ix = Index::build(modules, entries);
+    let query = ix.parse(task);
+    let mut out = TaskMatch { terms: query.len(), ..Default::default() };
+    let mut matched: HashMap<usize, usize> = HashMap::new();
+    let hits = ix.search(&query);
+    let best_doc = hits.iter().find(|h| h.kind == DocKind::Module).map(|h| h.score).unwrap_or(0.0);
+    for hit in hits {
+        match hit.kind {
+            DocKind::Module => {
+                *out.scores.entry(hit.idx).or_default() += hit.score;
+                matched.insert(hit.idx, hit.matched);
+                // A weak mention does not make a base module relevant.
+                if hit.score >= 0.3 * best_doc {
+                    out.direct.insert(hit.idx);
+                }
+            }
+            DocKind::Entry => {
+                if out.entries.len() < 30 {
+                    for m in entries[hit.idx].meta.modules.iter().filter_map(|m| by_id.get(m.as_str())) {
+                        let seen = matched.entry(*m).or_default();
+                        *seen = (*seen).max(hit.matched);
+                    }
+                }
+                out.entries.push((hit.idx, hit.score));
+            }
+            DocKind::Risk => {} // this index holds no risks
+        }
+    }
+    for &(e, s) in out.entries.iter().take(30) {
+        let mods = &entries[e].meta.modules;
+        for m in mods.iter().filter_map(|m| by_id.get(m.as_str())) {
+            *out.scores.entry(*m).or_default() += 0.5 * s / (mods.len() as f32).sqrt();
+        }
+    }
+    let mut cands: Vec<(usize, f32)> = out
+        .scores
+        .iter()
+        .filter(|(i, _)| !is_base(&modules[**i].meta.id) || out.direct.contains(i))
+        .map(|(i, s)| (*i, *s))
+        .collect();
+    cands.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    let best = cands.first().map(|c| c.1).unwrap_or(0.0);
+    let task_terms: HashSet<String> = ix.analyzer().terms(task).into_iter().collect();
+    out.modules = cands
+        .into_iter()
+        .filter(|c| c.1 >= 0.3 * best)
+        .take(MAX_TASK_MODULES)
+        .map(|(idx, score)| {
+            let m = &modules[idx].meta;
+            let name = format!("{} {}", m.id.rsplit('/').next().unwrap_or_default(), m.title);
+            TaskModule {
+                idx,
+                score,
+                matched: matched.get(&idx).copied().unwrap_or(0),
+                named: ix.analyzer().terms(&name).iter().any(|t| task_terms.contains(t)),
+            }
+        })
+        .collect();
+    out
+}
+
 pub fn render(ws: &Workspace, opts: &FocusOptions) -> Result<String> {
     let modules = ws.modules()?;
     let entries = ws.entries()?;
@@ -294,38 +391,13 @@ pub fn render(ws: &Workspace, opts: &FocusOptions) -> Result<String> {
     let mut mscore: HashMap<usize, f32> = HashMap::new();
     let mut ranked_entries: Vec<(usize, f32)> = vec![];
     if let Some(task) = opts.task.as_deref().filter(|t| !t.trim().is_empty()) {
-        let ix = Index::build(&modules, &entries);
-        let hits = ix.search(&ix.parse(task));
-        let best_doc = hits.iter().find(|h| h.kind == DocKind::Module).map(|h| h.score).unwrap_or(0.0);
-        for hit in hits {
-            match hit.kind {
-                DocKind::Module => {
-                    *mscore.entry(hit.idx).or_default() += hit.score;
-                    // A weak mention does not make a base module relevant.
-                    if hit.score >= 0.3 * best_doc {
-                        direct.insert(hit.idx);
-                    }
-                }
-                DocKind::Entry => ranked_entries.push((hit.idx, hit.score)),
-                DocKind::Risk => {} // this index holds no risks
-            }
+        let found = match_task(&modules, &entries, task);
+        direct.extend(&found.direct);
+        for m in &found.modules {
+            add_primary(m.idx, &mut primary);
         }
-        for &(e, s) in ranked_entries.iter().take(30) {
-            let mods = &entries[e].meta.modules;
-            for m in mods.iter().filter_map(|m| by_id.get(m.as_str())) {
-                *mscore.entry(*m).or_default() += 0.5 * s / (mods.len() as f32).sqrt();
-            }
-        }
-        let mut cands: Vec<(usize, f32)> = mscore
-            .iter()
-            .filter(|(i, _)| !is_base(&modules[**i].meta.id) || direct.contains(i))
-            .map(|(i, s)| (*i, *s))
-            .collect();
-        cands.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let best = cands.first().map(|c| c.1).unwrap_or(0.0);
-        for (i, _) in cands.into_iter().filter(|c| c.1 >= 0.3 * best).take(MAX_TASK_MODULES) {
-            add_primary(i, &mut primary);
-        }
+        mscore = found.scores;
+        ranked_entries = found.entries;
     }
 
     // Entries: by task relevance (boosted when touching a focus module), else newest touching the focus.

@@ -2,13 +2,17 @@
 //! it worked in has changes the log does not cover. It never fails: any problem
 //! (no project, no git, bad input) means "let the agent stop". `lore hook session-start` gives
 //! every session a small map of the project, so nobody has to remember the skill.
+//! `lore hook user-prompt` adds a short brief for the modules a prompt matches: agents rarely
+//! ask for context themselves, so it is pushed to them.
 
 use crate::context;
+use crate::session::{self, Session};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use lorebard_core::focus::estimate_tokens;
 use lorebard_core::impact;
 use lorebard_core::ingest::{self, Unlogged};
+use lorebard_core::push;
 use lorebard_core::registry::Registry;
 use lorebard_core::util::clip;
 use lorebard_core::Workspace;
@@ -88,13 +92,47 @@ const HOW_TO_LOG: &str =
 --title \"...\" -m <module ids> --request \"<user's request>\" --reason \"<why>\" --changes \"<what, where>\" --agent \
 claude-code` (MCP: `lore_log_change`).\n";
 
-/// SessionStart hook. Never fails or blocks: any problem means no output and exit 0.
-pub fn session_start(project: Option<&str>) {
-    let text = std::panic::catch_unwind(|| session_context(project).ok().flatten());
+/// Prints the context a hook adds for `event`. Never fails or blocks: any problem (an error, a
+/// panic) means no output and exit 0.
+fn add_context(event: &str, context: impl FnOnce() -> Result<Option<String>> + std::panic::UnwindSafe) {
+    let text = std::panic::catch_unwind(|| context().ok().flatten());
     if let Ok(Some(text)) = text {
-        let out = json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}});
+        let out = json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}});
         let _ = writeln!(std::io::stdout(), "{out}");
     }
+}
+
+/// SessionStart hook: a small map of the project.
+pub fn session_start(project: Option<&str>) {
+    add_context("SessionStart", || session_context(project));
+}
+
+/// UserPromptSubmit hook: a short brief for the modules the prompt matches.
+pub fn user_prompt(project: Option<&str>) {
+    add_context("UserPromptSubmit", || prompt_context(project));
+}
+
+fn hook_cwd(input: &Value) -> Result<PathBuf> {
+    Ok(match input["cwd"].as_str() {
+        Some(c) => PathBuf::from(c),
+        None => std::env::current_dir()?,
+    })
+}
+
+fn prompt_context(project: Option<&str>) -> Result<Option<String>> {
+    let input = hook_input();
+    let Some(prompt) = input["prompt"].as_str() else { return Ok(None) };
+    let Some(root) = resolve(project, &hook_cwd(&input)?) else { return Ok(None) };
+    let ws = Workspace::open(&root)?;
+    let mut state = Session::of_hook(&input);
+    let reader = session::reader(&input);
+    let seen = state.as_ref().map(|s| s.seen(reader)).unwrap_or_default();
+    let Some(brief) = push::prompt_brief(&ws, prompt, &seen)? else { return Ok(None) };
+    if let Some(state) = state.as_mut() {
+        state.mark(reader, &brief.modules);
+        let _ = state.save();
+    }
+    Ok(Some(brief.text))
 }
 
 /// The hook JSON from stdin; `{}` if there is none (a terminal, or a writer that hangs).
@@ -114,10 +152,21 @@ fn hook_input() -> Value {
 
 fn session_context(project: Option<&str>) -> Result<Option<String>> {
     let input = hook_input();
-    let cwd = match input["cwd"].as_str() {
-        Some(c) => PathBuf::from(c),
-        None => std::env::current_dir()?,
-    };
+    // After `/clear` or a compaction the briefs are gone from the context: they may be told again.
+    if let Some(mut state) = Session::of_hook(&input) {
+        match input["source"].as_str() {
+            Some("clear" | "compact") => {
+                state.forget(session::MAIN);
+                let _ = state.save();
+            }
+            _ => {
+                if let Ok(home) = lorebard_core::registry::home_dir() {
+                    Session::prune(&home.join("sessions"));
+                }
+            }
+        }
+    }
+    let cwd = hook_cwd(&input)?;
     let Some(root) = resolve(project, &cwd) else { return Ok(None) };
     let ws = Workspace::open(&root)?;
     let repo = ws.repo_for_dir(&cwd);
