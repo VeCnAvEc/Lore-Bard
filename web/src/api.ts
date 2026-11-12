@@ -129,6 +129,31 @@ export type ApiLink = {
 }
 export type ApiReport = { links: ApiLink[] }
 
+/** `optional: null` — the code doesn't show whether the field may be left out. */
+export type ParamField = { name: string; ty: string | null; optional: boolean | null }
+/** `none`: the handler declares nothing; `unknown` / `partial`: the shape could not be read, see `note`. */
+export type ParamSet = { status: 'none' | 'known' | 'partial' | 'unknown'; dto: string | null; fields: ParamField[]; note: string | null }
+export type EndpointParams = { path: ParamField[]; query: ParamSet; body: ParamSet; headers: ParamField[]; upload: boolean; raw_request: boolean }
+export type EndpointCaller = { repo: string; module: string | null; call: string; file: string; abs: string; line: number }
+export type Endpoint = {
+  repo: string
+  module: string | null
+  method: string
+  path: string
+  handler: string
+  file: string
+  abs: string
+  line: number
+  external: string | null
+  params: EndpointParams
+  callers: EndpointCaller[]
+}
+export type EndpointsReport = {
+  repos: { name: string; routes: number; calls: number; skipped: string | null }[]
+  endpoints: Endpoint[]
+  callers_note: string | null
+}
+
 /** Opens the file at a line in the local VS Code. */
 export const editorLink = (abs: string, line = 1) => `vscode://file/${abs}:${line}`
 
@@ -246,6 +271,7 @@ export const api = {
   setRiskStatus: (id: string, status: RiskStatus) => send<Risk>('PUT', `/api/risk?id=${q(id)}`, { status }),
   usage: () => get<Usage>('/api/usage'),
   apiLinks: () => get<ApiReport>('/api/apilinks'),
+  endpoints: () => get<EndpointsReport>('/api/endpoints'),
   syncStatus: () => get<SyncStatus>('/api/sync'),
   syncNow: () => send<SyncStatus>('POST', '/api/sync'),
 }

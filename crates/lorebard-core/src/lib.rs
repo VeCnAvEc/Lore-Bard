@@ -2,6 +2,7 @@
 //! of a multi-repo application for AI agents.
 
 pub mod apilinks;
+pub mod apiparams;
 pub mod brief;
 pub mod config;
 pub mod deadcode;

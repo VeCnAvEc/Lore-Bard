@@ -7,16 +7,18 @@ import ProjectSwitcher from './ProjectSwitcher'
 import { ToastProvider } from './Toasts'
 import Stats from './Stats'
 import DeadCode from './DeadCode'
+import Endpoints, { useEndpoints } from './Endpoints'
 import Risks, { useRisks } from './Risks'
 import SyncIndicator from './SyncIndicator'
 import Bard from './Bard'
 import { THEME_LABEL, useTheme } from './theme'
 
-type Tab = 'graph' | 'timeline' | 'stats' | 'dead' | 'risks' | 'brief'
+type Tab = 'graph' | 'timeline' | 'stats' | 'endpoints' | 'dead' | 'risks' | 'brief'
 const TAB_LABELS: Record<Tab, string> = {
   graph: 'Граф',
   timeline: 'Лента',
   stats: 'Статистика',
+  endpoints: 'Эндпоинты',
   dead: 'Мёртвый код',
   risks: 'Риски',
   brief: 'Сага для агента',
@@ -81,6 +83,7 @@ export default function App() {
   const [version, setVersion] = useState(0)
   const dead = useDeadCode(project?.name, tab === 'dead')
   const risks = useRisks(version)
+  const endpoints = useEndpoints(project?.name, tab === 'endpoints')
 
   const reload = useCallback(async () => {
     try {
@@ -195,6 +198,9 @@ export default function App() {
           )}
           {tab === 'timeline' && <Timeline repos={project.repos} version={version} onOpen={open} />}
           {tab === 'stats' && <Stats repos={project.repos} version={version} onOpen={open} />}
+          {tab === 'endpoints' && (
+            <Endpoints report={endpoints.report} loading={endpoints.loading} error={endpoints.error} repos={project.repos} onReload={endpoints.reload} onOpen={open} />
+          )}
           {tab === 'dead' && (
             <DeadCode report={dead.report} loading={dead.loading} error={dead.error} repos={project.repos} onReload={dead.reload} onOpen={open} />
           )}

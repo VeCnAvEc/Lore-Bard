@@ -13,6 +13,7 @@
 //! outside the linked repos; routes that exist for outsiders (webhooks, public pages, health checks)
 //! say so in `external`, because no scan of our own clients can show them unused.
 
+use crate::apiparams::{self, Dtos, Params};
 use crate::deadcode::{is_ident, keyword_at, line_of, source_files, strip_comments, Owners};
 use crate::Workspace;
 use anyhow::Result;
@@ -137,6 +138,7 @@ struct Route {
     file: String,
     line: usize,
     external: Option<String>,
+    params: Params,
 }
 
 /// What is known about the part of a URL an HTTP client adds on its own.
@@ -166,14 +168,16 @@ struct Scanned {
     calls: Vec<Call>,
 }
 
-pub fn analyze(ws: &Workspace) -> Result<ApiReport> {
+/// One linked repo, scanned: its name, module owners, absolute root and what was found in it.
+type ScannedRepo = (String, Owners, String, Scanned);
+
+/// Scans every repo linked on this machine; the names of the ones that are not come last.
+fn scan_workspace(ws: &Workspace) -> Result<(Vec<ApiRepo>, Vec<ScannedRepo>, Vec<String>)> {
     let modules = ws.modules()?;
-    let mut report = ApiReport::default();
-    let mut repos: Vec<(String, Owners, String, Scanned)> = Vec::new();
-    let mut unlinked = Vec::new();
+    let (mut summary, mut repos, mut unlinked) = (Vec::new(), Vec::new(), Vec::new());
     for repo in &ws.manifest.repos {
         let Some(root) = ws.repo_path(&repo.name).and_then(|p| dunce::canonicalize(p).ok()) else {
-            report.repos.push(ApiRepo {
+            summary.push(ApiRepo {
                 name: repo.name.clone(),
                 routes: 0,
                 calls: 0,
@@ -183,7 +187,7 @@ pub fn analyze(ws: &Workspace) -> Result<ApiReport> {
             continue;
         };
         let scanned = scan_repo(&root);
-        report.repos.push(ApiRepo {
+        summary.push(ApiRepo {
             name: repo.name.clone(),
             routes: scanned.routes.len(),
             calls: scanned.calls.len(),
@@ -192,6 +196,92 @@ pub fn analyze(ws: &Workspace) -> Result<ApiReport> {
         let abs = root.to_string_lossy().replace('\\', "/");
         repos.push((repo.name.clone(), Owners::new(&modules, &repo.name, &root), abs, scanned));
     }
+    Ok((summary, repos, unlinked))
+}
+
+/// A client call that reaches an endpoint.
+#[derive(Debug, Clone, Serialize)]
+pub struct Caller {
+    pub repo: String,
+    pub module: Option<String>,
+    /// The URL as the client writes it.
+    pub call: String,
+    pub file: String,
+    pub abs: String,
+    pub line: usize,
+}
+
+/// A server route with what its handler reads from the request and who calls it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Endpoint {
+    pub repo: String,
+    pub module: Option<String>,
+    pub method: String,
+    pub path: String,
+    pub handler: String,
+    pub file: String,
+    pub abs: String,
+    pub line: usize,
+    /// See [`UnusedEndpoint::external`].
+    pub external: Option<String>,
+    pub params: Params,
+    pub callers: Vec<Caller>,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct EndpointsReport {
+    pub repos: Vec<ApiRepo>,
+    pub endpoints: Vec<Endpoint>,
+    /// Why `callers` may be incomplete.
+    pub callers_note: Option<String>,
+}
+
+/// Every route of the linked repos, in repo, path and method order.
+pub fn endpoints(ws: &Workspace) -> Result<EndpointsReport> {
+    let (summary, repos, unlinked) = scan_workspace(ws)?;
+    let parts: Vec<(&str, &Scanned)> = repos.iter().map(|(n, _, _, s)| (n.as_str(), s)).collect();
+    let linked = link(&parts);
+    let side = |repo: &str| repos.iter().find(|r| r.0 == repo);
+    let mut callers: HashMap<*const Route, Vec<Caller>> = HashMap::new();
+    for (repo, c, r, shown) in linked.links {
+        let Some((_, owners, root, _)) = side(repo) else { continue };
+        callers.entry(r.1).or_default().push(Caller {
+            repo: repo.to_string(),
+            module: owners.owner(&c.file),
+            call: shown,
+            abs: format!("{root}/{}", c.file),
+            file: c.file.clone(),
+            line: c.line,
+        });
+    }
+    let mut out = EndpointsReport { repos: summary, ..Default::default() };
+    for (repo, owners, root, scanned) in &repos {
+        for r in &scanned.routes {
+            out.endpoints.push(Endpoint {
+                repo: repo.clone(),
+                module: owners.owner(&r.file),
+                method: r.method.clone(),
+                path: r.path.clone(),
+                handler: r.handler.clone(),
+                abs: format!("{root}/{}", r.file),
+                file: r.file.clone(),
+                line: r.line,
+                external: r.external.clone(),
+                params: r.params.clone(),
+                callers: callers.remove(&(r as *const Route)).unwrap_or_default(),
+            });
+        }
+    }
+    out.endpoints.sort_by(|a, b| (&a.repo, &a.path, &a.method, a.line).cmp(&(&b.repo, &b.path, &b.method, b.line)));
+    if !unlinked.is_empty() {
+        out.callers_note = Some(format!("callers may be missing: {} not linked on this machine", unlinked.join(", ")));
+    }
+    Ok(out)
+}
+
+pub fn analyze(ws: &Workspace) -> Result<ApiReport> {
+    let (summary, repos, unlinked) = scan_workspace(ws)?;
+    let mut report = ApiReport { repos: summary, ..Default::default() };
 
     let side = |repo: &str| repos.iter().find(|r| r.0 == repo);
     let parts: Vec<(&str, &Scanned)> = repos.iter().map(|(n, _, _, s)| (n.as_str(), s)).collect();
@@ -388,9 +478,10 @@ fn scan_files(files: &[(String, String)]) -> Scanned {
         }
     }
     let mut out = Scanned::default();
+    let dtos = Dtos::new(files);
     for (i, (file, code)) in files.iter().enumerate() {
         if code.contains("@Controller") {
-            out.routes.extend(parse_routes(file, code, &cfg, &consts[i]));
+            out.routes.extend(parse_routes(file, code, &cfg, &consts[i], &dtos, i));
         }
         let known = |name: &str| locals[i].get(name).or_else(|| shared.get(name).copied());
         out.calls.extend(parse_calls(file, code, &known, &consts[i]));
@@ -401,7 +492,7 @@ fn scan_files(files: &[(String, String)]) -> Scanned {
 // ---- small JS reading helpers (byte offsets of ASCII delimiters are always char boundaries) ----
 
 /// `i` is at a quote; returns the offset after the closing one.
-fn skip_str(b: &[u8], i: usize) -> usize {
+pub(crate) fn skip_str(b: &[u8], i: usize) -> usize {
     let q = b[i];
     let mut j = i + 1;
     while j < b.len() {
@@ -417,7 +508,7 @@ fn skip_str(b: &[u8], i: usize) -> usize {
 }
 
 /// `i` is at an opening bracket; returns the offset of its pair, or the end of the text.
-fn close(b: &[u8], i: usize) -> usize {
+pub(crate) fn close(b: &[u8], i: usize) -> usize {
     let mut depth = 0;
     let mut j = i;
     while j < b.len() {
@@ -440,14 +531,14 @@ fn close(b: &[u8], i: usize) -> usize {
     b.len()
 }
 
-fn skip_ws(b: &[u8], mut i: usize) -> usize {
+pub(crate) fn skip_ws(b: &[u8], mut i: usize) -> usize {
     while i < b.len() && b[i].is_ascii_whitespace() {
         i += 1;
     }
     i
 }
 
-fn ident_at(s: &str, i: usize) -> &str {
+pub(crate) fn ident_at(s: &str, i: usize) -> &str {
     let rest = &s[i..];
     &rest[..rest.find(|c: char| !is_ident(c)).unwrap_or(rest.len())]
 }
@@ -501,7 +592,7 @@ fn field<'a>(obj: &'a str, key: &str) -> Option<&'a str> {
 }
 
 /// Every plain string in `s`, at any depth.
-fn literals(s: &str) -> Vec<String> {
+pub(crate) fn literals(s: &str) -> Vec<String> {
     let b = s.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -721,14 +812,14 @@ fn clean_path(p: &str) -> String {
     p.split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("/")
 }
 
-struct Decorator<'a> {
-    name: &'a str,
-    args: &'a str,
-    pos: usize,
+pub(crate) struct Decorator<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) args: &'a str,
+    pub(crate) pos: usize,
 }
 
 /// Runs of adjacent decorators, each with the offset of what they decorate.
-fn decorator_stacks(code: &str) -> Vec<(Vec<Decorator<'_>>, usize)> {
+pub(crate) fn decorator_stacks(code: &str) -> Vec<(Vec<Decorator<'_>>, usize)> {
     let b = code.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -758,8 +849,8 @@ fn decorator_stacks(code: &str) -> Vec<(Vec<Decorator<'_>>, usize)> {
     out
 }
 
-/// `export default abstract class X` → `X`; `public async run(` → `run`.
-fn target_name(code: &str, mut i: usize) -> (bool, &str) {
+/// `export default abstract class X` → `X`; `public async run(` → `run`, with the offset after it.
+fn target_name(code: &str, mut i: usize) -> (bool, &str, usize) {
     let b = code.as_bytes();
     loop {
         i = skip_ws(b, i);
@@ -768,8 +859,8 @@ fn target_name(code: &str, mut i: usize) -> (bool, &str) {
             "export" | "default" | "abstract" | "public" | "private" | "protected" | "async" | "static" => {
                 i += word.len();
             }
-            "class" => return (true, ident_at(code, skip_ws(b, i + 5))),
-            _ => return (false, word),
+            "class" => return (true, ident_at(code, skip_ws(b, i + 5)), i),
+            _ => return (false, word, i + word.len()),
         }
     }
 }
@@ -845,7 +936,14 @@ fn external_reason(bare: &[Seg], class: &str, public: bool, guards: &str) -> Opt
     }
 }
 
-fn parse_routes(file: &str, code: &str, cfg: &NestConfig, consts: &HashMap<String, String>) -> Vec<Route> {
+fn parse_routes(
+    file: &str,
+    code: &str,
+    cfg: &NestConfig,
+    consts: &HashMap<String, String>,
+    dtos: &Dtos,
+    index: usize,
+) -> Vec<Route> {
     struct Ctrl {
         class: String,
         paths: Vec<String>,
@@ -860,7 +958,7 @@ fn parse_routes(file: &str, code: &str, cfg: &NestConfig, consts: &HashMap<Strin
     let mut out = Vec::new();
     let mut ctrl: Option<Ctrl> = None;
     for (stack, target) in decorator_stacks(code) {
-        let (is_class, name) = target_name(code, target);
+        let (is_class, name, name_end) = target_name(code, target);
         if is_class {
             ctrl = stack.iter().find(|d| d.name == "Controller").map(|c| {
                 let object = c.args.trim_start().starts_with('{');
@@ -877,6 +975,7 @@ fn parse_routes(file: &str, code: &str, cfg: &NestConfig, consts: &HashMap<Strin
         }
         let Some(ctrl) = &ctrl else { continue };
         let version = stack.iter().find(|d| d.name == "Version").map(|d| literals(d.args));
+        let args = apiparams::handler_args(code, name_end);
         for d in stack.iter().filter(|d| ROUTE_DECORATORS.contains(&d.name)) {
             let method = d.name.to_ascii_uppercase();
             let versions: Vec<Option<String>> = {
@@ -910,6 +1009,7 @@ fn parse_routes(file: &str, code: &str, cfg: &NestConfig, consts: &HashMap<Strin
                                 ctrl.public || is_public(&stack),
                                 &format!("{},{}", ctrl.guards, guards_of(&stack)),
                             ),
+                            params: dtos.params(index, &bare_path, &args),
                         });
                     }
                 }
@@ -1221,6 +1321,33 @@ class Health {
         assert_eq!(of("/auth/seed"), Some("dev"));
         assert_eq!(of("/auth/backfill-wallets"), Some("ops"));
         assert_eq!(of("/health"), Some("infra"));
+    }
+
+    #[test]
+    fn routes_carry_the_parameters_of_their_handlers() {
+        let scanned = scan_files(&files(&[
+            (
+                "src/a.controller.ts",
+                r#"import { RenameDto } from "./a.dto";
+@Controller("users")
+class Users {
+  @Patch(":id/name")
+  async rename<T>(@Param("id") id: string, @Query("dry") dry?: boolean, @Body() body: RenameDto) {}
+  @Get()
+  list() {}
+}"#,
+            ),
+            ("src/a.dto.ts", "export class RenameDto extends createZodDto(z.object({ name: z.string() })) {}"),
+        ]));
+        let of = |m: &str| &scanned.routes.iter().find(|r| r.method == m).unwrap().params;
+        let names = |f: &[apiparams::Field]| f.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+        let p = of("PATCH");
+        assert_eq!(
+            (names(&p.path), names(&p.query.fields), names(&p.body.fields)),
+            (vec!["id".into()], vec!["dry".into()], vec!["name".into()])
+        );
+        assert_eq!(p.body.dto.as_deref(), Some("RenameDto"));
+        assert_eq!(of("GET"), &Params::default());
     }
 
     fn calls(list: &[(&str, &str)]) -> Vec<(String, String)> {

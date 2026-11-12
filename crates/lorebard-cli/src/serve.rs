@@ -257,6 +257,7 @@ pub async fn run(projects: Vec<ServedProject>, port: u16, open_browser: bool, sy
         .route("/api/risk", axum::routing::put(api_write::put_risk))
         .route("/api/usage", get(usage_report))
         .route("/api/apilinks", get(apilinks))
+        .route("/api/endpoints", get(endpoints))
         .route("/api/sync", get(sync_status).post(sync_now))
         .layer(middleware::from_fn(write_guard))
         .fallback(static_files)
@@ -311,5 +312,12 @@ async fn dead(State(s): Shared, Query(q): Params) -> ApiResult {
 async fn apilinks(State(s): Shared, Query(q): Params) -> ApiResult {
     let ws = ws(&s, &q)?;
     let report = tokio::task::spawn_blocking(move || apilinks::analyze(&ws)).await??;
+    Ok(Json(serde_json::to_value(report)?))
+}
+
+/// Every server route with its parameters and callers; reads the checkouts like `apilinks`.
+async fn endpoints(State(s): Shared, Query(q): Params) -> ApiResult {
+    let ws = ws(&s, &q)?;
+    let report = tokio::task::spawn_blocking(move || apilinks::endpoints(&ws)).await??;
     Ok(Json(serde_json::to_value(report)?))
 }

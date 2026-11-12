@@ -220,6 +220,9 @@ enum Cmd {
         /// Only client calls that match no route
         #[arg(long)]
         unmatched: bool,
+        /// Every route with its path, query and body parameters and the calls that reach it
+        #[arg(long)]
+        endpoints: bool,
         #[arg(long)]
         json: bool,
         /// Only this module (and its submodules)
@@ -480,8 +483,8 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Dead { module, json } => maint::dead_cmd(project, module.as_deref(), json),
         Cmd::Risk { cmd } => risk_cmd::run(project, cmd),
         Cmd::Usage { days, home, json } => maint::usage_cmd(project, days, home.as_deref(), json),
-        Cmd::Api { unused, unmatched, json, module, write } => {
-            apicmd::run(project, apicmd::View { unused, unmatched }, json, module.as_deref(), write)
+        Cmd::Api { unused, unmatched, endpoints, json, module, write } => {
+            apicmd::run(project, apicmd::View { unused, unmatched, endpoints }, json, module.as_deref(), write)
         }
         Cmd::Doctor { json } => maint::doctor(project, json),
         Cmd::Hook { cmd } => {
